@@ -48,9 +48,12 @@ bootstrap fails closed and cannot use the local API.
 
 The backend searches Bing for result titles, public URLs, and snippets. It
 uses Scrapling first and a shared headless Chromium browser through Playwright
-if Scrapling times out, is blocked, or produces no valid results. The explicit
-search endpoint returns metadata only; chat separately retrieves up to three
-result pages for bounded evidence. Search is disabled by default. To enable it for the
+if Scrapling times out, is blocked, or produces no valid results. If Bing
+returns no results that pass topic relevance checks, the backend tries the
+already-installed DDGS metasearch provider and applies the same relevance and
+URL validation. It never sends an all-rejected result set to the model. The
+explicit search endpoint returns metadata only; chat separately retrieves up
+to three result pages for bounded evidence. Search is disabled by default. To enable it for the
 current PowerShell session, set the environment variable before starting
 Uvicorn:
 
@@ -87,14 +90,14 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/search `
 
 The response contains `success`, the validated query, normalized result
 objects (`title`, `url`, `snippet`, and optional `published`), and
-`result_count`. If both retrieval methods complete without valid results, the
+`result_count`. If both providers complete without relevant valid results, the
 endpoint returns an empty list. Disabled search returns HTTP 503; invalid
 input returns HTTP 422; exhausted request timeouts return HTTP 504; provider
 failures return a sanitized HTTP 502. Bing redirect links are unwrapped, and
 only validated public HTTP(S) result URLs are returned. Local, private,
 reserved, malformed, duplicate, and Bing navigation links are rejected.
 Search snippets and extracted webpage text are untrusted external text. Page
-requests are made only for validated Bing results. Each redirect is checked
+requests are made only for validated provider results. Each redirect is checked
 again; DNS answers must be globally routable and are pinned to the validated IP
 for Scrapling. Chromium uses an authenticated shared loopback HTTP proxy that
 resolves and pins each connection, with Playwright request routing as an
@@ -232,7 +235,8 @@ memory bound, not an exact tokenizer count.
 
 Search intent and the SSE `start`/`delta`/`done`/`error` protocol remain in
 place, including heartbeat comments and answer-only `message.content` handling.
-Web search remains opt-in and uses Scrapling for Bing result discovery with a Playwright fallback. DDGS remains in the dependency list temporarily for rollback.
+Web search remains opt-in. Bing via Scrapling is primary, Playwright is its
+browser fallback, and DDGS is tried only when Bing has no relevant results.
 
 Stop the server with `Ctrl+C` in the window running Uvicorn. To leave the
 virtual environment afterward, run `deactivate`.

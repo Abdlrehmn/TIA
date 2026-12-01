@@ -24,6 +24,14 @@ from app.core.config import (
     WEB_SEARCH_TOTAL_CONTENT_TIMEOUT_SECONDS,
 )
 from app.services.network_safety import normalize_public_hostname, public_browser_route, resolve_public_addresses, valid_http_url
+from app.services.provider_registry import (
+    PlaywrightProviderConfig,
+    ProviderRequestSnapshot,
+    ProviderConfigurationError,
+    ScraplingProviderConfig,
+    provider_configuration_store,
+    provider_registry,
+)
 from app.services.web_search import WebSearchResult, search_provider, _canonical_url
 
 logger = logging.getLogger(__name__)
@@ -98,7 +106,10 @@ def _resolve_pin(hostname: str, port: int, address: str) -> str:
     return f"{normalized_host}:{port}:{resolve_address}"
 
 
-def _main_text_from_selector(page: Any) -> tuple[str, str]:
+def _main_text_from_selector(
+    page: Any,
+    max_chars: int = WEB_SEARCH_MAX_PAGE_CHARS,
+) -> tuple[str, str]:
     title = " ".join(page.xpath("//title//text()").getall())
     title = _sanitize_text(title, 300)
     selectors = ("//article", "//main", "//*[@role='main']", "//body")
@@ -109,13 +120,13 @@ def _main_text_from_selector(page: Any) -> tuple[str, str]:
         candidate_texts = []
         for node in candidates:
             value = " ".join(node.xpath(f".//text()[{excluded_text}]").getall())
-            value = _sanitize_text(value, WEB_SEARCH_MAX_PAGE_CHARS)
+            value = _sanitize_text(value, max_chars)
             if value:
                 candidate_texts.append(value)
         if candidate_texts:
             text = max(candidate_texts, key=len)
             break
-    text = text[:WEB_SEARCH_MAX_PAGE_CHARS]
+    text = text[:max_chars]
     return title, text
 
 
@@ -171,9 +182,19 @@ class WebContentRetriever:
     def __init__(self, max_concurrent: int = 4) -> None:
         self._semaphore = asyncio.Semaphore(max_concurrent)
 
-    async def enrich(self, results: list[WebSearchResult]) -> list[WebSearchResult]:
+    async def enrich(
+        self,
+        results: list[WebSearchResult],
+        snapshot: ProviderRequestSnapshot | None = None,
+    ) -> list[WebSearchResult]:
         if not results:
             return []
+        request_snapshot = snapshot or provider_configuration_store.capture()
+        settings = request_snapshot.configuration.provider("scrapling")
+        if not isinstance(settings, ScraplingProviderConfig):
+            raise ProviderConfigurationError("Scrapling provider configuration is invalid.")
+        page_limit = min(settings.max_pages, WEB_SEARCH_MAX_PAGES)
+        total_timeout = min(settings.total_timeout_seconds, WEB_SEARCH_TOTAL_CONTENT_TIMEOUT_SECONDS)
         output = list(results)
         seen: set[str] = set()
         page_indices: list[int] = []
@@ -185,11 +206,14 @@ class WebContentRetriever:
             if canonical in seen:
                 continue
             seen.add(canonical)
-            if len(page_indices) < WEB_SEARCH_MAX_PAGES:
+            if len(page_indices) < page_limit:
                 page_indices.append(index)
 
         async def fetch_all() -> None:
-            tasks = [asyncio.create_task(self._enrich_one(output[index])) for index in page_indices]
+            tasks = [
+                asyncio.create_task(self._enrich_one(output[index], request_snapshot))
+                for index in page_indices
+            ]
             values = await asyncio.gather(*tasks, return_exceptions=True)
             for index, value in zip(page_indices, values, strict=True):
                 if isinstance(value, WebSearchResult):
@@ -198,39 +222,80 @@ class WebContentRetriever:
                     logger.warning("Search result content was unavailable (%s).", type(value).__name__)
 
         try:
-            await asyncio.wait_for(fetch_all(), timeout=WEB_SEARCH_TOTAL_CONTENT_TIMEOUT_SECONDS)
+            await asyncio.wait_for(fetch_all(), timeout=total_timeout)
         except asyncio.TimeoutError:
             logger.warning("Total webpage content retrieval timed out; using available search snippets.")
         return output
 
-    async def _enrich_one(self, result: WebSearchResult) -> WebSearchResult:
+    async def _enrich_one(
+        self,
+        result: WebSearchResult,
+        snapshot: ProviderRequestSnapshot | None = None,
+    ) -> WebSearchResult:
         async with self._semaphore:
             url = _content_url(result.url)
             if url is None:
                 return result
-            try:
-                title, text = await asyncio.wait_for(
-                    self._fetch_with_scrapling(url), timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS
-                )
-                if not text or _needs_browser_fallback(text) or _is_block_page(title, text):
-                    title, text = await self._fetch_with_browser(url)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.info("Scrapling page retrieval failed (%s); trying browser fallback.", type(exc).__name__)
+            request_snapshot = snapshot or provider_configuration_store.capture()
+            provider_ids = request_snapshot.enabled_provider_ids("retrieval")
+            if not provider_ids:
+                return result
+
+            last_method = "retrieval provider"
+            for provider_id in provider_ids:
+                registration = provider_registry.get(provider_id, "retrieval")
+                settings = request_snapshot.configuration.provider(provider_id)
                 try:
-                    title, text = await self._fetch_with_browser(url)
+                    if registration.provider_id == "scrapling":
+                        if not isinstance(settings, ScraplingProviderConfig):
+                            raise ProviderConfigurationError("Scrapling provider configuration is invalid.")
+                        title, text = await asyncio.wait_for(
+                            self._fetch_with_scrapling(url, settings),
+                            timeout=min(settings.page_timeout_seconds, WEB_SEARCH_PAGE_TIMEOUT_SECONDS),
+                        )
+                        if not text.strip() or _needs_browser_fallback(text) or _is_block_page(title, text):
+                            logger.info("Scrapling page retrieval was unusable; trying the next provider.")
+                            continue
+                    elif registration.provider_id == "playwright":
+                        if not isinstance(settings, PlaywrightProviderConfig):
+                            raise ProviderConfigurationError("Playwright provider configuration is invalid.")
+                        title, text = await self._fetch_with_browser(url, settings)
+                        if not text.strip() or _is_block_page(title, text):
+                            logger.info("Playwright page retrieval was unusable; retaining search snippet.")
+                            continue
+                    else:
+                        continue
                 except asyncio.CancelledError:
                     raise
-                except Exception as fallback_exc:
-                    logger.info("Browser page retrieval failed (%s); retaining search snippet.", type(fallback_exc).__name__)
-                    return result
-            if not text.strip() or _is_block_page(title, text):
-                return result
-            return replace(result, title=title or result.title, content=text[:WEB_SEARCH_MAX_PAGE_CHARS])
+                except Exception as exc:
+                    last_method = registration.display_name
+                    logger.info("%s page retrieval failed (%s); trying the next provider.", registration.display_name, type(exc).__name__)
+                    continue
 
-    async def _fetch_with_scrapling(self, initial_url: str) -> tuple[str, str]:
+                logger.info("web_content page retrieved: method=%s chars=%d", provider_id, len(text))
+                return replace(
+                    result,
+                    title=title or result.title,
+                    content=text[:min(settings.max_page_chars, WEB_SEARCH_MAX_PAGE_CHARS)],
+                    retrieval=provider_id,
+                )
+
+            logger.info("web_content page unusable after %s; retaining search snippet.", last_method)
+            return result
+
+    async def _fetch_with_scrapling(
+        self,
+        initial_url: str,
+        settings: ScraplingProviderConfig | None = None,
+    ) -> tuple[str, str]:
+        if settings is None:
+            candidate = provider_configuration_store.capture().configuration.provider("scrapling")
+            if not isinstance(candidate, ScraplingProviderConfig):
+                raise ProviderConfigurationError("Scrapling provider configuration is invalid.")
+            settings = candidate
         current_url = initial_url
+        page_timeout = min(settings.page_timeout_seconds, WEB_SEARCH_PAGE_TIMEOUT_SECONDS)
+        max_page_bytes = min(settings.max_page_bytes, WEB_SEARCH_MAX_PAGE_BYTES)
         for redirect_count in range(_MAX_REDIRECTS + 1):
             current_url = _content_url(current_url) or ""
             if not current_url:
@@ -240,7 +305,7 @@ class WebContentRetriever:
             if hostname is None:
                 raise PageFetchError("The page destination is not public.")
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            addresses = await resolve_public_addresses(hostname, port, min(3, WEB_SEARCH_PAGE_TIMEOUT_SECONDS))
+            addresses = await resolve_public_addresses(hostname, port, min(3, page_timeout))
             pins = [_resolve_pin(hostname, port, address) for address in addresses]
 
             body = bytearray()
@@ -248,19 +313,19 @@ class WebContentRetriever:
 
             def collect_chunk(chunk: bytes) -> int:
                 nonlocal oversized
-                if len(body) + len(chunk) > WEB_SEARCH_MAX_PAGE_BYTES:
+                if len(body) + len(chunk) > max_page_bytes:
                     oversized = True
                     return CURL_WRITEFUNC_ERROR
                 body.extend(chunk)
                 return len(chunk)
 
             session = AsyncSession(
-                timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS,
+                timeout=page_timeout,
                 trust_env=False,
                 curl_options={CurlOpt.RESOLVE: pins},
             )
             fetcher = AsyncFetcherClient(
-                timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS,
+                timeout=page_timeout,
                 retries=1,
                 retry_delay=0,
                 follow_redirects=False,
@@ -273,7 +338,7 @@ class WebContentRetriever:
             try:
                 response = await fetcher.get(
                     current_url,
-                    timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS,
+                    timeout=page_timeout,
                     follow_redirects=False,
                     max_redirects=0,
                     retries=1,
@@ -287,7 +352,7 @@ class WebContentRetriever:
             finally:
                 await session.close()
 
-            if oversized or len(body) > WEB_SEARCH_MAX_PAGE_BYTES:
+            if oversized or len(body) > max_page_bytes:
                 raise PageTooLargeError("The page response exceeded the configured size limit.")
             status = int(getattr(response, "status", 0))
             headers = getattr(response, "headers", {})
@@ -304,13 +369,27 @@ class WebContentRetriever:
             content_type = str(headers.get("content-type", "")).split(";", 1)[0].lower()
             if content_type not in _TEXT_MIME_TYPES:
                 raise PageFetchError("The page is not an HTML document.")
-            return _main_text_from_selector(Selector(content=bytes(body), url=current_url))
+            return _main_text_from_selector(
+                Selector(content=bytes(body), url=current_url),
+                min(settings.max_page_chars, WEB_SEARCH_MAX_PAGE_CHARS),
+            )
         raise PageFetchError("The page exceeded the redirect limit.")
 
-    async def _fetch_with_browser(self, url: str) -> tuple[str, str]:
+    async def _fetch_with_browser(
+        self,
+        url: str,
+        settings: PlaywrightProviderConfig | None = None,
+    ) -> tuple[str, str]:
         browser = search_provider._browser
         if browser is None:
             raise PageFetchError("The browser fallback is unavailable.")
+        if settings is None:
+            candidate = provider_configuration_store.capture().configuration.provider("playwright")
+            if not isinstance(candidate, PlaywrightProviderConfig):
+                raise ProviderConfigurationError("Playwright provider configuration is invalid.")
+            settings = candidate
+        page_timeout = min(settings.page_timeout_seconds, WEB_SEARCH_PAGE_TIMEOUT_SECONDS)
+        max_page_bytes = min(settings.max_page_bytes, WEB_SEARCH_MAX_PAGE_BYTES)
         safe_url = _content_url(url)
         if safe_url is None:
             raise PageFetchError("The page URL is not safe.")
@@ -322,16 +401,19 @@ class WebContentRetriever:
                 page.goto(
                     safe_url,
                     wait_until="domcontentloaded",
-                    timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS * 1000,
+                    timeout=page_timeout * 1000,
                 ),
-                timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS,
+                timeout=page_timeout,
             )
             if response is None or response.status < 200 or response.status >= 300:
                 raise PageFetchError("The page returned an unsuccessful browser response.")
-            html = await asyncio.wait_for(page.content(), timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS)
-            if len(html.encode("utf-8")) > WEB_SEARCH_MAX_PAGE_BYTES:
+            html = await asyncio.wait_for(page.content(), timeout=page_timeout)
+            if len(html.encode("utf-8")) > max_page_bytes:
                 raise PageTooLargeError("The rendered page exceeded the configured size limit.")
-            return _main_text_from_selector(Selector(content=html, url=safe_url))
+            return _main_text_from_selector(
+                Selector(content=html, url=safe_url),
+                min(settings.max_page_chars, WEB_SEARCH_MAX_PAGE_CHARS),
+            )
         except PlaywrightTimeoutError as exc:
             raise TimeoutError("The page browser navigation timed out.") from exc
         finally:
@@ -341,6 +423,10 @@ class WebContentRetriever:
 web_content_retriever = WebContentRetriever()
 
 
-async def retrieve_search_content(results: list[WebSearchResult]) -> list[WebSearchResult]:
+async def retrieve_search_content(
+    results: list[WebSearchResult],
+    snapshot: ProviderRequestSnapshot | None = None,
+) -> list[WebSearchResult]:
     """Enrich search results with bounded page text, retaining snippets on failure."""
-    return await web_content_retriever.enrich(results)
+    request_snapshot = snapshot or provider_configuration_store.capture()
+    return await web_content_retriever.enrich(results, request_snapshot)

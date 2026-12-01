@@ -94,7 +94,7 @@ chosen, and how the phases fit together. It is the companion to
   Redirects and browser subrequests are validated, page bytes and extracted
   text are bounded, and fetched text/snippets are untrusted evidence. Search
   queries and selected source URLs leave the machine only when opt-in search runs.
-  DDGS remains as a pinned rollback dependency but is no longer active.
+  DDGS is retained as a secondary provider when Bing has no relevant results.
 - A deterministic backend detector triggers search for time-sensitive wording
   and inherently changing topics such as news, weather, prices, scores, updates,
   versions, and releases. Ordinary educational and coding prompts stay on the

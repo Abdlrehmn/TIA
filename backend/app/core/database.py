@@ -7,7 +7,7 @@ from collections.abc import Iterator
 
 from app.core.config import DATABASE_PATH
 
-DATABASE_VERSION = 2
+DATABASE_VERSION = 3
 BUSY_TIMEOUT_MS = 5_000
 
 
@@ -79,7 +79,18 @@ def _migration_2(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE INDEX conversation_turns_extraction ON conversation_turns(completed, used_web_search)")
 
 
-MIGRATIONS = {1: _migration_1, 2: _migration_2}
+def _migration_3(connection: sqlite3.Connection) -> None:
+    """Persist validated, backend-owned application settings as JSON values."""
+    connection.execute(
+        """CREATE TABLE application_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL CHECK (updated_at >= 0)
+        )"""
+    )
+
+
+MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3}
 
 
 @contextmanager

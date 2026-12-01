@@ -45,6 +45,7 @@ function replyForApiError(error: unknown): string {
 export function ChatPage() {
   const {
     conversations,
+    isSynchronizing,
     activeId,
     active,
     newChat,
@@ -58,6 +59,7 @@ export function ChatPage() {
   const { state: backendState } = useBackendHealth();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [waitingAssistantMessageId, setWaitingAssistantMessageId] = useState<string | null>(null);
   const requestInProgress = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
 
@@ -70,6 +72,7 @@ export function ChatPage() {
     const activeConversationId = conversationId;
     const assistant = createAssistantMessage(activeConversationId);
     const assistantMessageId = assistant.id;
+    setWaitingAssistantMessageId(assistantMessageId);
     const controller = new AbortController();
 
     requestInProgress.current = true;
@@ -79,6 +82,7 @@ export function ChatPage() {
     let pendingContent = "";
     let receivedContent = "";
     let animationFrame: number | null = null;
+    let waitingForFirstContent = true;
 
     function flushContent(): void {
       if (animationFrame !== null) {
@@ -94,6 +98,12 @@ export function ChatPage() {
 
     function queueContent(content: string): void {
       pendingContent += content;
+      if (content && waitingForFirstContent) {
+        waitingForFirstContent = false;
+        setWaitingAssistantMessageId(null);
+        flushContent();
+        return;
+      }
       if (animationFrame === null) {
         animationFrame = window.requestAnimationFrame(flushContent);
       }
@@ -135,6 +145,7 @@ export function ChatPage() {
         flushContent();
         if (activeRequest.current === controller) activeRequest.current = null;
         requestInProgress.current = false;
+        setWaitingAssistantMessageId((current) => current === assistantMessageId ? null : current);
         setIsSending(false);
       });
   }
@@ -154,6 +165,7 @@ export function ChatPage() {
     <div className="flex h-full">
       <Sidebar
         conversations={conversations}
+        isLoadingHistory={isSynchronizing}
         activeId={activeId}
         onNewChat={newChat}
         onSelectChat={selectChat}
@@ -171,7 +183,11 @@ export function ChatPage() {
             Local · AI
           </span>
         </header>
-        <ConversationArea conversation={active} />
+        <ConversationArea
+          conversation={active}
+          waitingAssistantMessageId={waitingAssistantMessageId}
+          isSynchronizing={isSynchronizing}
+        />
         <ChatInput onSend={handleSend} onStop={stopGeneration} isSending={isSending} />
       </main>
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}

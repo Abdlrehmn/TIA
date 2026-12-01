@@ -21,9 +21,9 @@ local model; voice and computer task features remain unimplemented.
   answer content through FastAPI SSE; Milestone 3A adds an opt-in backend
   web-search endpoint; Milestone 3B adds deterministic search selection
   and bounded search context for current-information chat requests. Phase 5
-  Milestone 2 replaces DDGS as the active provider with Bing via Scrapling and
-  a shared Playwright Chromium fallback. Search remains disabled by default;
-  DDGS stays pinned temporarily for rollback.
+  Milestone 2 makes Bing via Scrapling and a shared Playwright Chromium
+  fallback the primary discovery path. DDGS is retained as a secondary provider
+  when Bing has no topic-relevant results. Search remains disabled by default.
 - **Phase 5: IN PROGRESS** — Milestone 1 SQLite conversation schema/API and
   Milestone 2 conversation-aware Qwen context, completed response persistence,
   and frontend synchronization are implemented. Milestone 3.1 adds fail-closed local API authentication, exact app origins,
@@ -86,7 +86,8 @@ These are owner-reported results; this review did not rerun them.
   validated titles, public URLs, and snippets; the backend does not fetch
   result pages. Bing redirects, ads, malformed URLs, private/local destinations,
   and duplicate URLs are rejected. Bing receives the query when opt-in search
-  runs. DDGS remains pinned temporarily for rollback. Mocked tests cover
+  runs. DDGS is used as a secondary discovery provider when Bing has no relevant
+  results. Mocked tests cover
   provider failure, fallback, validation, concurrency, lifecycle, and API
   behavior. Live search returned three results and Scrapling extracted all three pages;
   a forced Playwright page fetch extracted Python.org through the safe proxy.

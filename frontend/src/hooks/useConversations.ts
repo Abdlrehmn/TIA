@@ -46,6 +46,7 @@ export function useConversations() {
     () => loadConversations() ?? [],
   );
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [isSynchronizing, setIsSynchronizing] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +57,8 @@ export function useConversations() {
       setActiveId((current) => current ?? persisted[0]?.id ?? null);
     }).catch((error: unknown) => {
       console.warn("TIA: backend conversation sync failed; keeping local conversations.", error);
+    }).finally(() => {
+      if (!cancelled) setIsSynchronizing(false);
     });
     return () => { cancelled = true; };
   }, []);
@@ -181,6 +184,7 @@ export function useConversations() {
 
   return {
     conversations,
+    isSynchronizing,
     activeId,
     active,
     newChat,

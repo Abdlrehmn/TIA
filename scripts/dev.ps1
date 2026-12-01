@@ -9,6 +9,16 @@ if (-not (Test-Path -LiteralPath $pythonPath)) {
   throw "TIA's backend virtual environment is missing. Create backend\.venv before using this launcher."
 }
 
+$frontendPortProbe = [System.Net.Sockets.TcpClient]::new()
+try {
+  $frontendPortProbe.Connect("127.0.0.1", 1420)
+  throw "Port 1420 is already in use. Close the existing Vite/TIA dev server before starting TIA."
+} catch [System.Net.Sockets.SocketException] {
+  # No listener is present; Vite can safely claim its configured port.
+} finally {
+  $frontendPortProbe.Dispose()
+}
+
 $portProbe = [System.Net.Sockets.TcpClient]::new()
 try {
   $portProbe.Connect("127.0.0.1", 8000)
@@ -52,6 +62,19 @@ try {
   }
   if (-not $backendReady) {
     throw "TIA's backend did not become ready within 30 seconds."
+  }
+
+  # Report the effective web-search setting of the backend process that is actually
+  # serving requests. The bearer token is only sent to this loopback backend and is
+  # never printed.
+  try {
+    $status = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/status" -Headers @{ Authorization = "Bearer $sessionToken" } -TimeoutSec 5
+    Write-Host "TIA backend PID $($status.process_id): web_search_enabled=$($status.web_search_enabled)"
+    if (-not $status.web_search_enabled) {
+      Write-Warning "Web search is OFF for this backend. Set `$env:TIA_WEB_SEARCH_ENABLED = 'true' in this PowerShell session before running scripts\dev.ps1."
+    }
+  } catch {
+    Write-Warning "Could not read the backend's runtime status (older backend build?)."
   }
 
   Push-Location $frontendRoot

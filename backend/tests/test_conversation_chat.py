@@ -49,7 +49,7 @@ class ConversationChatTests(unittest.TestCase):
     @staticmethod
     def run_response(payload, upstream, opened=None, request=None):
         async def run():
-            async def open_stream(ollama_request):
+            async def open_stream(ollama_request, _timeout_seconds):
                 if opened:
                     opened(ollama_request)
                 return upstream
@@ -129,14 +129,14 @@ class ConversationChatTests(unittest.TestCase):
         async def run():
             request = MagicMock(is_disconnected=AsyncMock(return_value=False))
             with (
-                patch.object(main, "WEB_SEARCH_ENABLED", True),
+                patch.object(main.provider_configuration_store, "_web_search_enabled", True),
                 patch(
                     "app.main.search_web",
                     new=AsyncMock(return_value=[WebSearchResult("Python", "https://example.com", "version", None)]),
                 ),
                 patch(
                     "app.main.retrieve_search_content",
-                    new=AsyncMock(side_effect=lambda results: results),
+                    new=AsyncMock(side_effect=lambda results, snapshot=None: results),
                 ),
                 patch("app.main.open_ollama_stream", new=AsyncMock(return_value=upstream)),
             ):

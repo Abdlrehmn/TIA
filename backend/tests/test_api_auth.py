@@ -1,6 +1,7 @@
 """Local API auth and CORS enforcement tests without an HTTP client dependency."""
 
 import asyncio
+import json
 import unittest
 from unittest.mock import patch
 
@@ -79,7 +80,7 @@ class ApiAuthTests(unittest.TestCase):
     def test_every_application_api_group_is_protected(self):
         paths = (
             "/api/v1/conversations", "/api/v1/chat/test", "/api/v1/chat/stream",
-            "/api/v1/search", "/api/v1/memories", "/openapi.json",
+            "/api/v1/search", "/api/v1/providers/settings", "/api/v1/memories", "/openapi.json",
         )
         with patch.dict("os.environ", {"TIA_API_TOKEN": TOKEN}, clear=False):
             for path in paths:
@@ -89,15 +90,44 @@ class ApiAuthTests(unittest.TestCase):
 
     def test_actual_asgi_routes_reject_missing_credentials_and_accept_a_valid_token(self):
         with patch.dict("os.environ", {"TIA_API_TOKEN": TOKEN}, clear=False):
-            for path in ("/api/v1/conversations", "/api/v1/chat/test", "/api/v1/chat/stream", "/api/v1/search"):
+            for path in (
+                "/api/v1/conversations", "/api/v1/chat/test", "/api/v1/chat/stream",
+                "/api/v1/search", "/api/v1/providers/settings",
+            ):
                 with self.subTest(path=path):
                     status, _, _ = invoke_app(path)
                     self.assertEqual(status, 401)
-            status, _, body = invoke_app(
-                "/api/v1/search", method="POST", token=TOKEN,
-                headers=[(b"content-type", b"application/json")], body=b'{"query":"test"}',
-            )
+            with patch.object(main.provider_configuration_store, "_web_search_enabled", False):
+                status, _, body = invoke_app(
+                    "/api/v1/search", method="POST", token=TOKEN,
+                    headers=[(b"content-type", b"application/json")], body=b'{"query":"test"}',
+                )
             self.assertEqual(status, 503, body)
+
+            status, _, body = invoke_app("/api/v1/providers/settings", token=TOKEN)
+            self.assertEqual(status, 200, body)
+            self.assertIn(b'"primary_id":"bing"', body)
+
+            payload = {
+                "ollama_enabled": True,
+                "bing_enabled": True,
+                "bing_scrapling_enabled": True,
+                "bing_browser_fallback_enabled": True,
+                "ddgs_enabled": True,
+                "scrapling_enabled": True,
+                "playwright_enabled": True,
+                "search_order": ["bing", "ddgs"],
+                "retrieval_order": ["scrapling", "playwright"],
+            }
+            with patch("app.main.persist_provider_settings", return_value=main.provider_configuration_store.capture().configuration):
+                status, _, body = invoke_app(
+                    "/api/v1/providers/settings",
+                    method="PUT",
+                    token=TOKEN,
+                    headers=[(b"content-type", b"application/json")],
+                    body=json.dumps(payload).encode("utf-8"),
+                )
+            self.assertEqual(status, 200, body)
 
     def test_cors_preflight_allows_only_exact_app_origins(self):
         preflight_headers = [

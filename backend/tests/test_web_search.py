@@ -239,6 +239,108 @@ class WebSearchProviderTests(unittest.TestCase):
         self.assertIsNone(provider._browser)
 
 
+class SearchProviderOrderCharacterizationTests(unittest.TestCase):
+    """Protect Bing-first discovery and DDGS-only secondary fallback order."""
+
+    RESULT = web_search.WebSearchResult(
+        "Python release",
+        "https://www.python.org/downloads/",
+        "Latest stable Python release.",
+        None,
+    )
+
+    def test_relevant_bing_results_do_not_call_ddgs(self):
+        calls: list[str] = []
+
+        async def bing(_query, _limit, _settings=None):
+            calls.append("bing")
+            return [self.RESULT]
+
+        async def run():
+            with (
+                patch.object(web_search.search_provider, "search", new=AsyncMock(side_effect=bing)),
+                patch.object(web_search, "filter_relevant_results", side_effect=lambda _q, results: results),
+                patch.object(web_search, "_search_with_ddgs", new=AsyncMock()) as ddgs,
+            ):
+                results = await web_search.search_web("latest Python release", 5)
+            ddgs.assert_not_awaited()
+            return results
+
+        self.assertEqual(asyncio.run(run()), [self.RESULT])
+        self.assertEqual(calls, ["bing"])
+
+    def test_empty_bing_results_then_use_ddgs(self):
+        calls: list[str] = []
+        fallback = [self.RESULT]
+
+        async def bing(_query, _limit, _settings=None):
+            calls.append("bing")
+            return []
+
+        async def ddgs(_query, _limit, _settings=None):
+            calls.append("ddgs")
+            return fallback
+
+        async def run():
+            with (
+                patch.object(web_search.search_provider, "search", new=AsyncMock(side_effect=bing)),
+                patch.object(web_search, "filter_relevant_results", side_effect=lambda _q, results: results),
+                patch.object(web_search, "_search_with_ddgs", new=AsyncMock(side_effect=ddgs)),
+            ):
+                return await web_search.search_web("latest Python release", 5)
+
+        self.assertEqual(asyncio.run(run()), fallback)
+        self.assertEqual(calls, ["bing", "ddgs"])
+
+    def test_irrelevant_bing_results_then_use_ddgs(self):
+        calls: list[str] = []
+        fallback = [self.RESULT]
+        unrelated = web_search.WebSearchResult(
+            "Unrelated result", "https://example.net/", "Unrelated snippet.", None
+        )
+
+        async def bing(_query, _limit, _settings=None):
+            calls.append("bing")
+            return [unrelated]
+
+        async def ddgs(_query, _limit, _settings=None):
+            calls.append("ddgs")
+            return fallback
+
+        async def run():
+            with (
+                patch.object(web_search.search_provider, "search", new=AsyncMock(side_effect=bing)),
+                patch.object(web_search, "filter_relevant_results", return_value=[]),
+                patch.object(web_search, "_search_with_ddgs", new=AsyncMock(side_effect=ddgs)),
+            ):
+                return await web_search.search_web("latest Python release", 5)
+
+        self.assertEqual(asyncio.run(run()), fallback)
+        self.assertEqual(calls, ["bing", "ddgs"])
+
+    def test_bing_provider_error_then_use_ddgs(self):
+        calls: list[str] = []
+        fallback = [self.RESULT]
+
+        async def bing(_query, _limit, _settings=None):
+            calls.append("bing")
+            raise web_search.WebSearchProviderError("Bing unavailable")
+
+        async def ddgs(_query, _limit, _settings=None):
+            calls.append("ddgs")
+            return fallback
+
+        async def run():
+            with (
+                patch.object(web_search.search_provider, "search", new=AsyncMock(side_effect=bing)),
+                patch.object(web_search, "_search_with_ddgs", new=AsyncMock(side_effect=ddgs)),
+            ):
+                return await web_search.search_web("latest Python release", 5)
+
+        self.assertEqual(asyncio.run(run()), fallback)
+        self.assertEqual(calls, ["bing", "ddgs"])
+
+
 class WebSearchEndpointTests(unittest.TestCase):
     def test_request_validation_rejects_empty_long_and_excessive_values(self):
         for query in ("", "   ", "q" * 401):
@@ -248,7 +350,7 @@ class WebSearchEndpointTests(unittest.TestCase):
             main.WebSearchRequest(query="hello", max_results=config.WEB_SEARCH_MAX_RESULTS + 1)
 
     def test_disabled_endpoint_returns_clear_503(self):
-        with patch.object(main, "WEB_SEARCH_ENABLED", False):
+        with patch.object(main.provider_configuration_store, "_web_search_enabled", False):
             with self.assertRaises(HTTPException) as caught:
                 asyncio.run(main.web_search_endpoint(main.WebSearchRequest(query="hello")))
         self.assertEqual(caught.exception.status_code, 503)
@@ -259,11 +361,13 @@ class WebSearchEndpointTests(unittest.TestCase):
 
         async def run():
             with (
-                patch.object(main, "WEB_SEARCH_ENABLED", True),
+                patch.object(main.provider_configuration_store, "_web_search_enabled", True),
                 patch("app.main.search_web", new=AsyncMock(return_value=expected)) as search,
             ):
                 response = await main.web_search_endpoint(main.WebSearchRequest(query=" hello "))
-            search.assert_awaited_once_with("hello", config.WEB_SEARCH_MAX_RESULTS)
+            search.assert_awaited_once_with(
+                "hello", config.WEB_SEARCH_MAX_RESULTS, snapshot=main.provider_configuration_store.capture()
+            )
             return response
 
         response = asyncio.run(run())
@@ -287,7 +391,7 @@ class WebSearchEndpointTests(unittest.TestCase):
             with self.subTest(status=expected_status):
                 async def run():
                     with (
-                        patch.object(main, "WEB_SEARCH_ENABLED", True),
+                        patch.object(main.provider_configuration_store, "_web_search_enabled", True),
                         patch("app.main.search_web", new=AsyncMock(side_effect=error)),
                     ):
                         with self.assertRaises(HTTPException) as caught:

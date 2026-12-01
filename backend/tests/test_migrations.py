@@ -23,10 +23,11 @@ class MigrationTests(unittest.TestCase):
         database.initialize_database(self.path)
         database.initialize_database(self.path)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("memory_records", names)
         self.assertIn("conversation_turns", names)
+        self.assertIn("application_settings", names)
 
     def test_real_version_one_data_survives_upgrade(self):
         conversation_id, user_id, assistant_id = str(uuid4()), str(uuid4()), str(uuid4())
@@ -49,7 +50,7 @@ class MigrationTests(unittest.TestCase):
 
         database.initialize_database(self.path)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             messages = connection.execute(
                 "SELECT id, role, content, sequence FROM messages ORDER BY sequence"
             ).fetchall()

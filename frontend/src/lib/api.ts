@@ -31,7 +31,7 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT";
   body?: unknown;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -48,11 +48,12 @@ function apiBaseUrl(value: string | undefined): string {
     if (
       url.protocol !== "http:" ||
       !["localhost", "127.0.0.1"].includes(url.hostname.toLowerCase()) ||
+      !["", "/"].includes(url.pathname) ||
       url.username || url.password || url.search || url.hash
     ) {
       throw new Error("API URL must use an unauthenticated loopback HTTP origin.");
     }
-    return value.replace(/\/$/, "");
+    return url.origin;
   } catch (error) {
     console.warn("TIA: ignoring a non-loopback API URL override.", error);
     return DEFAULT_API_BASE_URL;
@@ -158,6 +159,104 @@ export async function getBackendHealth(options?: RequestOptions): Promise<Health
   const response = await requestJson("health", options);
   if (!isHealthResponse(response)) {
     throw new ApiError("invalid_response", "Backend returned an unexpected health response.");
+  }
+  return response;
+}
+
+export interface ProviderSettingsResponse {
+  ollama: {
+    provider_id: "ollama";
+    display_name: "Ollama";
+    role: "model";
+    enabled: boolean;
+    model: string;
+    endpoint: string;
+  };
+  bing: {
+    provider_id: "bing";
+    display_name: "Bing";
+    role: "search";
+    enabled: boolean;
+    scrapling_enabled: boolean;
+    browser_fallback_enabled: boolean;
+  };
+  ddgs: { provider_id: "ddgs"; display_name: string; role: "search"; enabled: boolean };
+  scrapling: { provider_id: "scrapling"; display_name: string; role: "retrieval"; enabled: boolean };
+  playwright: { provider_id: "playwright"; display_name: string; role: "retrieval"; enabled: boolean };
+  search: { primary_id: "bing" | "ddgs"; fallback_ids: Array<"bing" | "ddgs"> };
+  retrieval: {
+    primary_id: "scrapling" | "playwright";
+    fallback_ids: Array<"scrapling" | "playwright">;
+  };
+}
+
+export interface ProviderSettingsUpdate {
+  ollama_enabled: boolean;
+  bing_enabled: boolean;
+  bing_scrapling_enabled: boolean;
+  bing_browser_fallback_enabled: boolean;
+  ddgs_enabled: boolean;
+  scrapling_enabled: boolean;
+  playwright_enabled: boolean;
+  search_order: Array<"bing" | "ddgs">;
+  retrieval_order: Array<"scrapling" | "playwright">;
+}
+
+function isProviderSettingsResponse(value: unknown): value is ProviderSettingsResponse {
+  if (typeof value !== "object" || value === null) return false;
+  const response = value as Record<string, unknown>;
+  const isProvider = (item: unknown, id: string, name: string, role: string): item is Record<string, unknown> =>
+    typeof item === "object" && item !== null &&
+    (item as Record<string, unknown>).provider_id === id &&
+    (item as Record<string, unknown>).display_name === name &&
+    (item as Record<string, unknown>).role === role &&
+    typeof (item as Record<string, unknown>).enabled === "boolean";
+  const isOrder = (item: unknown, ids: readonly string[]): boolean => {
+    if (typeof item !== "object" || item === null) return false;
+    const order = item as Record<string, unknown>;
+    if (typeof order.primary_id !== "string" || !ids.includes(order.primary_id) || !Array.isArray(order.fallback_ids)) {
+      return false;
+    }
+    return order.fallback_ids.length === 1 &&
+      typeof order.fallback_ids[0] === "string" &&
+      ids.includes(order.fallback_ids[0]) &&
+      order.fallback_ids[0] !== order.primary_id;
+  };
+
+  return (
+    isProvider(response.ollama, "ollama", "Ollama", "model") &&
+    typeof response.ollama.model === "string" && typeof response.ollama.endpoint === "string" &&
+    isProvider(response.bing, "bing", "Bing", "search") &&
+    typeof response.bing.scrapling_enabled === "boolean" &&
+    typeof response.bing.browser_fallback_enabled === "boolean" &&
+    isProvider(response.ddgs, "ddgs", "DDGS", "search") &&
+    isProvider(response.scrapling, "scrapling", "Scrapling", "retrieval") &&
+    isProvider(response.playwright, "playwright", "Playwright", "retrieval") &&
+    isOrder(response.search, ["bing", "ddgs"]) &&
+    isOrder(response.retrieval, ["scrapling", "playwright"])
+  );
+}
+
+export async function getProviderSettings(options?: RequestOptions): Promise<ProviderSettingsResponse> {
+  const response = await requestJson("api/v1/providers/settings", options);
+  if (!isProviderSettingsResponse(response)) {
+    throw new ApiError("invalid_response", "Backend returned invalid provider settings.");
+  }
+  return response;
+}
+
+export async function updateProviderSettings(
+  settings: ProviderSettingsUpdate,
+  options?: RequestOptions,
+): Promise<ProviderSettingsResponse> {
+  const response = await requestJson("api/v1/providers/settings", {
+    ...options,
+    method: "PUT",
+    body: settings,
+    timeoutMs: options?.timeoutMs ?? 10_000,
+  });
+  if (!isProviderSettingsResponse(response)) {
+    throw new ApiError("invalid_response", "Backend returned invalid provider settings.");
   }
   return response;
 }

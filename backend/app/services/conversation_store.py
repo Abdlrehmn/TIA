@@ -336,6 +336,10 @@ def import_conversations(records: Sequence[dict[str, Any]]) -> dict[str, int]:
             seen_ids.add(message["id"])
 
     def write(connection: sqlite3.Connection):
+        # Imports can arrive concurrently during React StrictMode startup. Lock
+        # before the read/check/write sequence so duplicate requests serialize
+        # and the later request observes the rows committed by the first.
+        connection.execute("BEGIN IMMEDIATE")
         imported_conversations = 0
         imported_messages = 0
         for conversation in records:

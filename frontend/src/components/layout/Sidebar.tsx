@@ -5,6 +5,7 @@ import { Orb } from "../ui/Orb";
 
 interface SidebarProps {
   conversations: Conversation[];
+  isLoadingHistory: boolean;
   activeId: string | null;
   onNewChat: () => void;
   onSelectChat: (id: string) => void;
@@ -14,6 +15,7 @@ interface SidebarProps {
 /** Left navigation: branding, New Chat, conversation history, Settings. */
 export function Sidebar({
   conversations,
+  isLoadingHistory,
   activeId,
   onNewChat,
   onSelectChat,
@@ -43,7 +45,13 @@ export function Sidebar({
         Conversation History
       </div>
       <nav className="mt-2 flex-1 space-y-1 overflow-y-auto px-2 pb-4" aria-label="Conversation history">
-        {conversations.length === 0 ? (
+        {isLoadingHistory && conversations.length === 0 ? (
+          <div className="space-y-2 px-2 py-2" role="status" aria-label="Loading conversation history">
+            <div aria-hidden="true" className="h-12 animate-pulse rounded-lg bg-raised/60" />
+            <div aria-hidden="true" className="h-12 animate-pulse rounded-lg bg-raised/40" />
+            <div aria-hidden="true" className="h-12 animate-pulse rounded-lg bg-raised/30" />
+          </div>
+        ) : conversations.length === 0 ? (
           <p className="px-2 py-3 text-xs text-faint">
             No conversations yet. Start a new chat!
           </p>

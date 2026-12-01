@@ -6,6 +6,10 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+
 APP_NAME = "TIA"
 APP_VERSION = "0.1.0"
 
@@ -103,7 +107,7 @@ def _env_bool(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true or false.")
 
 
-WEB_SEARCH_ENABLED = _env_bool("TIA_WEB_SEARCH_ENABLED", False)
+WEB_SEARCH_ENABLED = _env_bool("TIA_WEB_SEARCH_ENABLED", True)
 WEB_SEARCH_TIMEOUT_SECONDS = int(os.environ.get("TIA_WEB_SEARCH_TIMEOUT", "10"))
 WEB_SEARCH_MAX_RESULTS = int(os.environ.get("TIA_WEB_SEARCH_MAX_RESULTS", "5"))
 WEB_SEARCH_SAFESEARCH = os.environ.get("TIA_WEB_SEARCH_SAFESEARCH", "moderate").strip().lower()

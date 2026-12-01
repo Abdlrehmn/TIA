@@ -66,9 +66,10 @@ interface MessageBubbleProps {
 /** A single chat message: user (right, cyan tint) or TIA (left, navy). */
 export function MessageBubble({ message }: MessageBubbleProps) {
   const isUser = message.role === "user";
+  const isStreamingAssistant = !isUser && message.completed === false;
 
   return (
-    <div className={`flex w-full gap-3 ${isUser ? "justify-end" : "justify-start"}`}>
+    <div className={`flex w-full gap-3 ${isUser ? "justify-end" : "justify-start"} ${isStreamingAssistant ? "animate-[tia-message-enter_180ms_ease-out]" : ""}`}>
       {!isUser && <Orb size={28} className="mt-1" />}
       <div
         className={`max-w-[70%] rounded-2xl border px-4 py-2.5 ${

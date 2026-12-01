@@ -23,11 +23,7 @@ from app.core.config import (
     APP_VERSION,
     CORS_ALLOWED_ORIGINS,
     API_ALLOWED_HOSTS,
-    OLLAMA_BASE_URL,
-    OLLAMA_KEEP_ALIVE,
-    OLLAMA_MODEL,
     OLLAMA_TIMEOUT_SECONDS,
-    WEB_SEARCH_ENABLED,
     WEB_SEARCH_MAX_RESULTS,
     CHAT_HISTORY_MAX_MESSAGES,
 )
@@ -39,7 +35,22 @@ from app.services.chat_context import (
     build_ollama_messages,
     build_sources_markdown,
 )
-from app.services.search_intent import needs_web_search
+from app.services.search_intent import extract_search_query, needs_web_search
+from app.services.search_trace import new_trace_id, trace
+from app.services.provider_registry import (
+    OllamaProviderConfig,
+    ProviderRequestSnapshot,
+    provider_configuration_store,
+    provider_registry,
+)
+from app.services.provider_settings import (
+    ProviderSettingsPersistenceError,
+    ProviderSettingsResponse,
+    ProviderSettingsUpdate,
+    load_saved_provider_settings,
+    response_from_configuration,
+    update_provider_settings as persist_provider_settings,
+)
 from app.services.web_content import retrieve_search_content
 from app.services.web_search import (
     WebSearchError,
@@ -74,6 +85,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):
     """Initialize storage and shared search resources for this app process."""
     await asyncio.to_thread(initialize_database)
+    await asyncio.to_thread(load_saved_provider_settings)
     await start_web_search()
     try:
         yield
@@ -361,16 +373,27 @@ def ollama_chat_request(
     search_results: list[WebSearchResult] | None = None,
     history: list[dict[str, Any]] | None = None,
     current_message_id: str | None = None,
+    snapshot: ProviderRequestSnapshot | None = None,
 ) -> URLRequest:
     """Build the configured Ollama request for one current user message."""
+    request_snapshot = snapshot or provider_configuration_store.capture()
+    model_ids = request_snapshot.enabled_provider_ids("model")
+    if not model_ids:
+        raise HTTPException(status_code=503, detail="The local AI service is unavailable.")
+    model_registration = provider_registry.get(model_ids[0], "model")
+    if model_registration.provider_id != "ollama":
+        raise HTTPException(status_code=503, detail="The configured local AI provider is unavailable.")
+    model_config = request_snapshot.configuration.provider(model_registration.provider_id)
+    if not isinstance(model_config, OllamaProviderConfig):
+        raise HTTPException(status_code=503, detail="The configured local AI provider is unavailable.")
     return URLRequest(
-        f"{OLLAMA_BASE_URL}/api/chat",
+        f"{model_config.base_url}/api/chat",
         data=json.dumps(
             {
-                "model": OLLAMA_MODEL,
+                "model": model_config.model,
                 "messages": build_ollama_messages(payload.message, search_results, history, current_message_id),
                 "stream": stream,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
+                "keep_alive": model_config.keep_alive,
             }
         ).encode("utf-8"),
         headers={"Content-Type": "application/json"},
@@ -387,6 +410,57 @@ def sse_event(name: str, data: dict[str, object]) -> bytes:
 def health_check() -> HealthResponse:
     """Report that the backend process is responding."""
     return HealthResponse(status="healthy", app=APP_NAME, version=APP_VERSION)
+
+
+class RuntimeStatusResponse(BaseModel):
+    """Authenticated, non-sensitive view of the serving backend's effective setup."""
+
+    app: str
+    version: str
+    web_search_enabled: bool
+    process_id: int
+
+
+@app.get("/api/v1/status", response_model=RuntimeStatusResponse, tags=["health"])
+def runtime_status() -> RuntimeStatusResponse:
+    """Report the effective web-search flag of the process answering this request.
+
+    Protected by the same bearer-token middleware as every non-health route. It
+    exposes no tokens, paths or environment values; the process id lets a developer
+    tell a stale backend from the one just started.
+    """
+    return RuntimeStatusResponse(
+        app=APP_NAME,
+        version=APP_VERSION,
+        web_search_enabled=provider_configuration_store.capture().web_search_enabled,
+        process_id=os.getpid(),
+    )
+
+
+@app.get(
+    "/api/v1/providers/settings",
+    response_model=ProviderSettingsResponse,
+    tags=["providers"],
+)
+def get_provider_settings() -> ProviderSettingsResponse:
+    """Return the current backend-owned provider settings."""
+    return response_from_configuration(provider_configuration_store.capture().configuration)
+
+
+@app.put(
+    "/api/v1/providers/settings",
+    response_model=ProviderSettingsResponse,
+    tags=["providers"],
+)
+def put_provider_settings(payload: ProviderSettingsUpdate) -> ProviderSettingsResponse:
+    """Validate, persist and publish provider switches and ordering."""
+    try:
+        configuration = persist_provider_settings(payload)
+    except ProviderSettingsPersistenceError:
+        raise HTTPException(status_code=500, detail="Provider settings storage is unavailable.") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return response_from_configuration(configuration)
 
 
 @app.put("/api/v1/conversations/{conversation_id}", tags=["conversations"])
@@ -461,9 +535,13 @@ def import_local_conversations(payload: ConversationImportInput) -> dict[str, in
 )
 def test_message(payload: TestMessageRequest) -> TestMessageResponse:
     """Generate a reply using the configured local Ollama model."""
-    request = ollama_chat_request(payload, stream=False)
+    snapshot = provider_configuration_store.capture()
+    model_config = snapshot.configuration.provider("ollama")
+    if not isinstance(model_config, OllamaProviderConfig):
+        raise HTTPException(status_code=503, detail="The configured local AI provider is unavailable.")
+    request = ollama_chat_request(payload, stream=False, snapshot=snapshot)
     try:
-        with urlopen(request, timeout=OLLAMA_TIMEOUT_SECONDS) as response:
+        with urlopen(request, timeout=model_config.timeout_seconds) as response:
             result = json.loads(response.read())
     except HTTPError as exc:
         logger.error("Ollama returned HTTP %s while generating a chat reply.", exc.code)
@@ -494,13 +572,16 @@ def test_message(payload: TestMessageRequest) -> TestMessageResponse:
     )
 
 
-async def open_ollama_stream(ollama_request: URLRequest) -> Any:
+async def open_ollama_stream(
+    ollama_request: URLRequest,
+    timeout_seconds: float = OLLAMA_TIMEOUT_SECONDS,
+) -> Any:
     """Open Ollama's streaming response without blocking the event loop."""
     try:
         return await asyncio.to_thread(
             urlopen,
             ollama_request,
-            timeout=OLLAMA_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
         )
     except HTTPError as exc:
         exc.close()
@@ -668,14 +749,28 @@ async def saved_content_events(
 @app.post("/api/v1/chat/stream", tags=["chat"])
 async def stream_message(payload: ConversationChatRequest, request: Request) -> StreamingResponse:
     """Stream local answers, optionally grounding current-information questions in Bing results."""
+    snapshot = provider_configuration_store.capture()
+    search_enabled = snapshot.web_search_enabled
     history = prepare_conversation_turn(payload)
     current_message_id = payload.user_message_id if isinstance(payload, ConversationChatRequest) else None
     history = [item for item in history or [] if item.get("id") != current_message_id]
-    if needs_web_search(payload.message):
+    trace_id = new_trace_id()
+    search_needed = needs_web_search(payload.message)
+    trace(
+        trace_id,
+        "intent",
+        search_needed=search_needed,
+        search_enabled=search_enabled,
+        message_chars=len(payload.message),
+        history_messages=len(history),
+        process_id=os.getpid(),
+    )
+    if search_needed:
         async def search_event_stream():
             yield sse_event("start", {"success": True})
 
-            if not WEB_SEARCH_ENABLED:
+            if not search_enabled:
+                trace(trace_id, "search_disabled")
                 yield sse_event(
                     "error",
                     {
@@ -687,8 +782,12 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
             result_limit = min(WEB_SEARCH_MAX_RESULTS, MAX_CHAT_SEARCH_RESULTS)
 
             async def retrieve_search_sources() -> list[WebSearchResult]:
-                search_results = await search_web(payload.message, result_limit)
-                return await retrieve_search_content(search_results)
+                # Keep browsing/citation instructions out of discovery and relevance scoring.
+                bing_query = " ".join(extract_search_query(payload.message).split())[:400]
+                trace(trace_id, "bing_query", query_chars=len(bing_query))
+                search_results = await search_web(bing_query, result_limit, snapshot=snapshot)
+                trace(trace_id, "relevant_results", count=len(search_results))
+                return await retrieve_search_content(search_results, snapshot=snapshot)
 
             search_task = asyncio.create_task(retrieve_search_sources())
             try:
@@ -710,9 +809,11 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
                 await asyncio.gather(search_task, return_exceptions=True)
                 raise
             except WebSearchTimeoutError:
+                trace(trace_id, "search_failed", reason="timeout")
                 yield sse_event("error", {"message": search_failure_message()})
                 return
             except WebSearchError:
+                trace(trace_id, "search_failed", reason="provider")
                 yield sse_event("error", {"message": search_failure_message()})
                 return
 
@@ -721,7 +822,17 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
                 return
 
             context_results = bounded_search_results(results)
+            trace(
+                trace_id,
+                "retrieval",
+                context_results=len(context_results),
+                scrapling_pages=sum(1 for item in context_results if item.retrieval == "scrapling"),
+                playwright_pages=sum(1 for item in context_results if item.retrieval == "playwright"),
+                snippet_only=sum(1 for item in context_results if not item.content),
+                content_chars=sum(len(item.content or "") for item in context_results),
+            )
             if not context_results:
+                trace(trace_id, "no_relevant_evidence", search_context_supplied=False)
                 yield sse_event(
                     "error",
                     {
@@ -738,24 +849,38 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
                     yield sse_event("error", {"message": "The conversation turn could not be saved."})
                     return
 
-            ollama_request = ollama_chat_request(
-                payload,
-                stream=True,
-                search_results=context_results,
-                history=history,
-                current_message_id=current_message_id,
-            )
             try:
-                upstream = await open_ollama_stream(ollama_request)
+                model_config = snapshot.configuration.provider("ollama")
+                if not isinstance(model_config, OllamaProviderConfig):
+                    raise HTTPException(status_code=503, detail="The configured local AI provider is unavailable.")
+                ollama_request = ollama_chat_request(
+                    payload,
+                    stream=True,
+                    search_results=context_results,
+                    history=history,
+                    current_message_id=current_message_id,
+                    snapshot=snapshot,
+                )
+                upstream = await open_ollama_stream(ollama_request, model_config.timeout_seconds)
             except HTTPException as exc:
                 yield sse_event("error", {"message": exc.detail})
                 return
 
             sources = build_sources_markdown(context_results)
+            trace(
+                trace_id,
+                "ollama_request",
+                search_context_supplied=True,
+                sources_generated=bool(sources),
+            )
+            final_event = "none"
             async for event_name, data in saved_content_events(
                 upstream, request, payload, history, completion_suffix=sources
             ):
+                if event_name in {"done", "error"}:
+                    final_event = event_name
                 yield sse_event(event_name, data)
+            trace(trace_id, "sse_complete", final_event=final_event)
 
         return StreamingResponse(
             search_event_stream(),
@@ -763,8 +888,17 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    ollama_request = ollama_chat_request(payload, stream=True, history=history, current_message_id=current_message_id)
-    upstream = await open_ollama_stream(ollama_request)
+    model_config = snapshot.configuration.provider("ollama")
+    if not isinstance(model_config, OllamaProviderConfig):
+        raise HTTPException(status_code=503, detail="The configured local AI provider is unavailable.")
+    ollama_request = ollama_chat_request(
+        payload,
+        stream=True,
+        history=history,
+        current_message_id=current_message_id,
+        snapshot=snapshot,
+    )
+    upstream = await open_ollama_stream(ollama_request, model_config.timeout_seconds)
 
     async def event_stream():
         yield sse_event("start", {"success": True})
@@ -781,14 +915,15 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
 @app.post("/api/v1/search", response_model=WebSearchResponse, tags=["search"])
 async def web_search_endpoint(payload: WebSearchRequest) -> WebSearchResponse:
     """Search Bing for text results without fetching result pages."""
-    if not WEB_SEARCH_ENABLED:
+    snapshot = provider_configuration_store.capture()
+    if not snapshot.web_search_enabled:
         raise HTTPException(
             status_code=503,
             detail="Web search is disabled. Set TIA_WEB_SEARCH_ENABLED=true to enable it.",
         )
 
     try:
-        results: list[WebSearchResult] = await search_web(payload.query, payload.max_results)
+        results: list[WebSearchResult] = await search_web(payload.query, payload.max_results, snapshot=snapshot)
     except WebSearchTimeoutError:
         raise HTTPException(status_code=504, detail="Bing search timed out.") from None
     except WebSearchError:

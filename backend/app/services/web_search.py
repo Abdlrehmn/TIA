@@ -5,7 +5,7 @@ import base64
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import unescape
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from curl_cffi.requests.exceptions import Timeout as CurlTimeoutError
 from curl_cffi.const import CurlOpt
 from curl_cffi.requests import AsyncSession
+from ddgs import DDGS
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 from scrapling.fetchers import AsyncFetcher
@@ -26,11 +27,20 @@ from app.core.config import (
     WEB_SEARCH_SAFESEARCH,
     WEB_SEARCH_TIMEOUT_SECONDS,
 )
+from app.services.search_relevance import filter_relevant_results
 from app.services.network_safety import (
     PublicOnlyHTTPProxy,
     normalize_public_hostname,
     public_browser_route,
     valid_http_url as _valid_http_url,
+)
+from app.services.provider_registry import (
+    BingProviderConfig,
+    DDGSProviderConfig,
+    ProviderConfigurationError,
+    ProviderRequestSnapshot,
+    provider_configuration_store,
+    provider_registry,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,6 +89,9 @@ class WebSearchResult:
     snippet: str
     published: str | None
     content: str | None = None
+    # Diagnostic only ("scrapling" or "playwright" when page text was retrieved);
+    # excluded from equality so it never changes result identity.
+    retrieval: str | None = field(default=None, compare=False)
 
 
 def _unwrap_bing_url(value: object) -> str | None:
@@ -179,12 +192,17 @@ def _parse_results(page: Any, max_results: int) -> list[WebSearchResult]:
     return results
 
 
-def _search_url(query: str, limit: int) -> str:
-    country, _, language = WEB_SEARCH_REGION.partition("-")
+def _search_url(
+    query: str,
+    limit: int,
+    region: str = WEB_SEARCH_REGION,
+    safesearch: str = WEB_SEARCH_SAFESEARCH,
+) -> str:
+    country, _, language = region.partition("-")
     params = {"q": query, "count": str(limit), "mkt": f"{language}-{country.upper()}"}
-    if WEB_SEARCH_SAFESEARCH == "on":
+    if safesearch == "on":
         params["adlt"] = "strict"
-    elif WEB_SEARCH_SAFESEARCH == "off":
+    elif safesearch == "off":
         params["adlt"] = "off"
     else:
         params["adlt"] = "moderate"
@@ -240,35 +258,55 @@ class BingSearchProvider:
                 logger.warning("Playwright driver shutdown failed (%s).", type(exc).__name__)
         await self._safe_proxy.close()
 
-    async def search(self, query: str, max_results: int) -> list[WebSearchResult]:
-        limit = min(max(1, max_results), WEB_SEARCH_MAX_RESULTS)
+    async def search(
+        self,
+        query: str,
+        max_results: int,
+        settings: BingProviderConfig | None = None,
+    ) -> list[WebSearchResult]:
+        if settings is None:
+            candidate = provider_configuration_store.capture().configuration.provider("bing")
+            if not isinstance(candidate, BingProviderConfig):
+                raise ProviderConfigurationError("Bing provider configuration is invalid.")
+            settings = candidate
+        if not settings.enabled:
+            raise WebSearchProviderError("Bing search is disabled.")
+        if not settings.scrapling_enabled and not settings.browser_fallback_enabled:
+            raise WebSearchProviderError("Bing search is unavailable.")
+        limit = min(max(1, max_results), settings.max_results, WEB_SEARCH_MAX_RESULTS)
+        timeout_seconds = min(settings.timeout_seconds, WEB_SEARCH_TIMEOUT_SECONDS)
         async with self._semaphore:
             primary_timed_out = False
-            try:
-                response = await asyncio.wait_for(
-                    AsyncFetcher.get(
-                        _search_url(query, limit),
-                        timeout=WEB_SEARCH_TIMEOUT_SECONDS * 1000,
-                        retries=1,
-                        retry_delay=0,
-                    ),
-                    timeout=WEB_SEARCH_TIMEOUT_SECONDS + 1,
-                )
-                if getattr(response, "status", 200) != 200:
-                    raise WebSearchProviderError("Bing returned an unsuccessful response.")
-                results = _parse_results(response, limit)
-                if results:
-                    return results
-            except (asyncio.TimeoutError, TimeoutError, CurlTimeoutError, PlaywrightTimeoutError):
-                primary_timed_out = True
-                logger.warning("Scrapling Bing search timed out.")
-            except WebSearchProviderError as exc:
-                logger.warning("Scrapling Bing search requires fallback (%s).", str(exc))
-            except Exception as exc:
-                logger.warning("Scrapling Bing search failed (%s).", type(exc).__name__)
+            if settings.scrapling_enabled:
+                try:
+                    response = await asyncio.wait_for(
+                        AsyncFetcher.get(
+                            _search_url(query, limit, settings.region, settings.safesearch),
+                            timeout=timeout_seconds * 1000,
+                            retries=1,
+                            retry_delay=0,
+                        ),
+                        timeout=timeout_seconds + 1,
+                    )
+                    if getattr(response, "status", 200) != 200:
+                        raise WebSearchProviderError("Bing returned an unsuccessful response.")
+                    results = _parse_results(response, limit)
+                    if results:
+                        return results
+                except (asyncio.TimeoutError, TimeoutError, CurlTimeoutError, PlaywrightTimeoutError):
+                    primary_timed_out = True
+                    logger.warning("Scrapling Bing search timed out.")
+                except WebSearchProviderError as exc:
+                    logger.warning("Scrapling Bing search requires fallback (%s).", str(exc))
+                except Exception as exc:
+                    logger.warning("Scrapling Bing search failed (%s).", type(exc).__name__)
 
+            if not settings.browser_fallback_enabled:
+                if primary_timed_out:
+                    raise WebSearchTimeoutError("Bing search timed out.") from None
+                return []
             try:
-                results = await self._search_with_browser(query, limit)
+                results = await self._search_with_browser(query, limit, settings)
                 if results:
                     return results
             except (asyncio.TimeoutError, TimeoutError, PlaywrightTimeoutError):
@@ -289,21 +327,31 @@ class BingSearchProvider:
                 raise WebSearchTimeoutError("Bing search timed out.") from None
             return []
 
-    async def _search_with_browser(self, query: str, limit: int) -> list[WebSearchResult]:
+    async def _search_with_browser(
+        self,
+        query: str,
+        limit: int,
+        settings: BingProviderConfig | None = None,
+    ) -> list[WebSearchResult]:
         browser = self._browser
         if browser is None:
             raise WebSearchProviderError("Bing search is unavailable.")
+        if settings is None:
+            candidate = provider_configuration_store.capture().configuration.provider("bing")
+            if not isinstance(candidate, BingProviderConfig):
+                raise ProviderConfigurationError("Bing provider configuration is invalid.")
+            settings = candidate
         context = await browser.new_context()
         try:
             await context.route("**/*", lambda route: public_browser_route(route))
             page = await context.new_page()
             response = await asyncio.wait_for(
                 page.goto(
-                    _search_url(query, limit),
+                    _search_url(query, limit, settings.region, settings.safesearch),
                     wait_until="domcontentloaded",
-                    timeout=WEB_SEARCH_TIMEOUT_SECONDS * 1000,
+                    timeout=min(settings.timeout_seconds, WEB_SEARCH_TIMEOUT_SECONDS) * 1000,
                 ),
-                timeout=WEB_SEARCH_TIMEOUT_SECONDS + 1,
+                timeout=min(settings.timeout_seconds, WEB_SEARCH_TIMEOUT_SECONDS) + 1,
             )
             if response is None or response.status != 200:
                 raise WebSearchProviderError("Bing returned an unsuccessful response.")
@@ -324,6 +372,143 @@ async def close_web_search() -> None:
     await search_provider.close()
 
 
-async def search_web(query: str, max_results: int) -> list[WebSearchResult]:
-    """Search Bing for validated links without fetching any result pages."""
-    return await search_provider.search(query, max_results)
+async def search_web(
+    query: str,
+    max_results: int,
+    *,
+    relevant_only: bool = True,
+    snapshot: ProviderRequestSnapshot | None = None,
+) -> list[WebSearchResult]:
+    """Search Bing for validated, query-relevant links without fetching pages.
+
+    Both retrieval paths (Scrapling and the Playwright fallback) return through
+    ``BingSearchProvider.search``, so relevance filtering here covers each of them.
+    Unrelated results are dropped, duplicates are removed and the rest are ranked.
+    """
+    request_snapshot = snapshot or provider_configuration_store.capture()
+    provider_ids = request_snapshot.enabled_provider_ids("search")
+    if not provider_ids:
+        raise WebSearchProviderError("No search provider is enabled or available.")
+
+    if not relevant_only:
+        provider_id = provider_ids[0]
+        registration = provider_registry.get(provider_id, "search")
+        if registration.provider_id == "bing":
+            settings = request_snapshot.configuration.provider(provider_id)
+            assert isinstance(settings, BingProviderConfig)
+            return await search_provider.search(query, max_results, settings)
+        if registration.provider_id == "ddgs":
+            settings = request_snapshot.configuration.provider(provider_id)
+            assert isinstance(settings, DDGSProviderConfig)
+            return await _search_with_ddgs(query, max_results, settings)
+
+    bing_error: WebSearchError | None = None
+    for provider_id in provider_ids:
+        registration = provider_registry.get(provider_id, "search")
+        if registration.provider_id == "bing":
+            settings = request_snapshot.configuration.provider(provider_id)
+            assert isinstance(settings, BingProviderConfig)
+            try:
+                results = await search_provider.search(query, max_results, settings)
+            except WebSearchError as exc:
+                bing_error = exc
+                logger.warning(
+                    "Bing search failed; trying the next enabled search provider (%s).",
+                    type(exc).__name__,
+                )
+                continue
+            relevant = filter_relevant_results(query, results)
+            logger.info(
+                "web_search relevance: candidates=%d relevant=%d rejected=%d",
+                len(results),
+                len(relevant),
+                len(results) - len(relevant),
+            )
+            if relevant:
+                return relevant
+            if results:
+                logger.warning("Bing returned no query-relevant results; trying the next enabled provider.")
+            continue
+
+        if registration.provider_id == "ddgs":
+            settings = request_snapshot.configuration.provider(provider_id)
+            assert isinstance(settings, DDGSProviderConfig)
+            fallback = await _search_with_ddgs(query, max_results, settings)
+            if fallback:
+                return fallback
+
+    if bing_error is not None:
+        raise bing_error
+    return []
+
+
+def _ddgs_search(
+    query: str,
+    max_results: int,
+    settings: DDGSProviderConfig | None = None,
+) -> list[WebSearchResult]:
+    """Fetch bounded metasearch results and apply the same URL/text validation."""
+    if settings is None:
+        candidate = provider_configuration_store.capture().configuration.provider("ddgs")
+        if not isinstance(candidate, DDGSProviderConfig):
+            raise ProviderConfigurationError("DDGS provider configuration is invalid.")
+        settings = candidate
+    with DDGS(timeout=min(settings.timeout_seconds, WEB_SEARCH_TIMEOUT_SECONDS)) as provider:
+        raw_results = provider.text(
+            query,
+            region=settings.region,
+            safesearch=settings.safesearch,
+            max_results=min(max_results, settings.max_results),
+        )
+
+    results: list[WebSearchResult] = []
+    for item in raw_results:
+        title = _clean_text(str(item.get("title") or ""), _MAX_TITLE_CHARS)
+        snippet = _clean_text(str(item.get("body") or ""), _MAX_SNIPPET_CHARS)
+        url = _valid_http_url(item.get("href") or item.get("url"))
+        if not title or not snippet or url is None:
+            continue
+        results.append(
+            WebSearchResult(
+                title=title,
+                url=url,
+                snippet=snippet,
+                published=_clean_text(str(item["date"]), 100) if item.get("date") else None,
+            )
+        )
+    return results
+
+
+async def _search_with_ddgs(
+    query: str,
+    max_results: int,
+    settings: DDGSProviderConfig | None = None,
+) -> list[WebSearchResult]:
+    """Use the installed metasearch provider only when Bing cannot ground the query."""
+    if settings is None:
+        candidate = provider_configuration_store.capture().configuration.provider("ddgs")
+        if not isinstance(candidate, DDGSProviderConfig):
+            raise ProviderConfigurationError("DDGS provider configuration is invalid.")
+        settings = candidate
+    if not settings.enabled:
+        return []
+    try:
+        results = await asyncio.wait_for(
+            asyncio.to_thread(_ddgs_search, query, max_results, settings),
+            timeout=min(settings.timeout_seconds, WEB_SEARCH_TIMEOUT_SECONDS) + 2,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Secondary search provider timed out.")
+        return []
+    except Exception as exc:
+        logger.warning("Secondary search provider failed (%s).", type(exc).__name__)
+        return []
+
+    relevant = filter_relevant_results(query, results)
+    logger.info(
+        "secondary search relevance: candidates=%d relevant=%d rejected=%d",
+        len(results),
+        len(relevant),
+        len(results) - len(relevant),
+    )
+    return relevant

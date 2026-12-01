@@ -32,6 +32,27 @@ body {
   background: rgba(34, 211, 238, 0.35);
 }
 
+@keyframes tia-message-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Subtle dark scrollbars that match the theme. */
 ::-webkit-scrollbar {
   width: 10px;
