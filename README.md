@@ -4,10 +4,11 @@ A **local-first** Windows desktop assistant for English and Roman Urdu.
 TIA runs entirely on your computer: no cloud AI, no telemetry, no secrets
 in plain text.
 
-> **Current status: Phases 1 and 2 complete; Phase 3 Milestones 1 and 2 complete.**
-> Text input receives a deterministic backend test reply. The AI brain,
-> voice and automation are **not implemented yet** and are marked as such
-> everywhere in the UI.
+> **Current status: Phases 1–4 complete; Phase 5 is in progress.**
+> Local Ollama chat, SQLite conversations, authenticated backend APIs, search,
+> and the backend-connected provider Settings interface are implemented. Voice,
+> automation, memory behavior, and production backend supervision remain
+> incomplete.
 
 See [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for implementation
 status, limitations, decisions, and the full agreed roadmap.
@@ -18,10 +19,10 @@ status, limitations, decisions, and the full agreed roadmap.
 |---|---|---|
 | Desktop shell | Tauri 2 (Rust) | ✅ active |
 | Frontend | React 19 + TypeScript + Tailwind CSS 4 (Vite) | ✅ active |
-| Backend | Python 3.14.3 · FastAPI · Uvicorn · Pydantic | ✅ Health and test-message endpoints |
-| AI | Ollama + `qwen3:4b` (downloaded and verified) | ⏳ not connected to TIA yet |
+| Backend | Python 3.14.3 · FastAPI · Uvicorn · Pydantic | ✅ Authenticated local API, SQLite conversations and provider settings |
+| AI | Ollama + selected local model (default `qwen3:4b`) | ✅ Local chat and installed-model listing |
 | Speech | faster-whisper · SoundDevice · Piper/Kokoro | ⏳ future phase |
-| Storage | SQLite | ⏳ future phase |
+| Storage | SQLite | ✅ Conversations, turn provenance, and provider preferences; memory behavior is future work |
 | Automation | Playwright (controlled) | ⏳ future phase |
 
 React never receives unrestricted OS or shell access: the Tauri
@@ -67,18 +68,53 @@ TIA/
 └── .gitignore
 ```
 
-## Run the authenticated desktop development app
+## Set up and run TIA (Windows PowerShell)
+
+Install the project dependencies once from the repository root:
 
 ```powershell
-cd C:\Users\ZAH\Desktop\RUMMAN\TIA
+Set-Location C:\Users\ZAH\Desktop\RUMMAN\TIA
+
+# Backend environment (Python 3.14.3)
+py -3.14 -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install --upgrade pip
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+backend\.venv\Scripts\python.exe -m playwright install chromium
+
+# Frontend packages
+Set-Location frontend
+npm install
+Set-Location ..
+```
+
+Make sure Ollama is installed and running, and that the default model is
+available. If needed, download it with `ollama pull qwen3:4b`.
+
+Start the authenticated desktop app from the repository root:
+
+```powershell
 .\scripts\dev.ps1
 ```
 
-The launcher generates a new session token, runs FastAPI on loopback, and
-starts the Tauri app with Vite. The token is held in process memory and not
-written to a file or browser storage. It stops FastAPI when Tauri exits. The
-backend `.venv` and frontend dependencies must already be installed. Running
-`npm run dev` alone previews the UI without authenticated backend access.
+The launcher starts the local FastAPI backend and Tauri/Vite desktop app,
+creates a per-session API token in memory, and stops the backend when the app
+exits. Keep the launcher window open while using TIA. If PowerShell blocks the
+script, allow scripts for this terminal session and launch again:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\dev.ps1
+```
+
+For a browser-only frontend preview (backend API calls will not be authenticated):
+
+```powershell
+Set-Location frontend
+npm run dev
+```
+
+Stop either development server with `Ctrl+C` in its terminal. The desktop
+launcher also shuts down its backend when the Tauri app exits.
 
 ## Production build (Windows installer)
 
@@ -114,12 +150,13 @@ npm run dev            # dev server on port 1420 (fixed for Tauri)
 |---|---|
 | Desktop window (Tauri 2, branded, dark navy + cyan) | ✅ |
 | Sidebar: New Chat, conversation history, Settings | ✅ |
-| Text input + send (backend test-message reply) | ✅ |
+| Text input + send (local Ollama chat) | ✅ |
 | Conversation history saved locally (localStorage) | ✅ |
 | Microphone button | ❌ visual placeholder only (disabled) |
 | Real AI replies (Ollama + Qwen3) | ✅ local backend; requires Ollama |
 | Voice input / TTS / wake word | ❌ future phase |
-| Authenticated local FastAPI API and conversation-aware chat | ✅ development workflow; packaged backend lifecycle remains incomplete |
+| Authenticated local FastAPI API, conversation-aware chat, and provider settings API | ✅ development workflow; packaged backend lifecycle remains incomplete |
+| Settings UI connected to provider settings | ✅ model selection, search/retrieval controls, and persisted save/discard workflow |
 | SQLite memory | ❌ future phase |
 
 ## Privacy & safety principles
@@ -137,9 +174,9 @@ npm run dev            # dev server on port 1420 (fixed for Tauri)
 | 0 | Environment and hardware verification | Complete; RTX 3050 and `qwen3:4b` verified |
 | 1 | React + TypeScript + Tailwind + Tauri foundation | **Complete** |
 | 2 | Python FastAPI backend foundation | **Complete** |
-| 3 | Frontend/backend communication | **In progress; Milestones 1 and 2 complete** |
-| 4 | Ollama integration | Planned |
-| 5 | Tool calling and agent loop | Planned |
+| 3 | Frontend/backend communication | **Complete** |
+| 4 | Ollama integration and local web search | **Complete** |
+| 5 | SQLite persistence, security, provider settings, and later agent work | **In progress; Milestones 1, 2, 3.1, 3.2 and 4 complete; production bootstrap and later milestones remain** |
 | 6 | Speech recognition | Planned |
 | 7 | Text-to-speech | Planned |
 | 8 | Desktop and browser automation | Planned |

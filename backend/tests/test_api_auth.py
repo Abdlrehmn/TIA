@@ -80,7 +80,9 @@ class ApiAuthTests(unittest.TestCase):
     def test_every_application_api_group_is_protected(self):
         paths = (
             "/api/v1/conversations", "/api/v1/chat/test", "/api/v1/chat/stream",
-            "/api/v1/search", "/api/v1/providers/settings", "/api/v1/memories", "/openapi.json",
+            "/api/v1/search", "/api/v1/providers/settings", "/api/v1/settings/providers",
+            "/api/v1/settings/models", "/api/v1/settings/providers/check",
+            "/api/v1/memories", "/openapi.json",
         )
         with patch.dict("os.environ", {"TIA_API_TOKEN": TOKEN}, clear=False):
             for path in paths:
@@ -106,17 +108,15 @@ class ApiAuthTests(unittest.TestCase):
 
             status, _, body = invoke_app("/api/v1/providers/settings", token=TOKEN)
             self.assertEqual(status, 200, body)
-            self.assertIn(b'"primary_id":"bing"', body)
+            self.assertIn(b'"primary_id":"ddgs"', body)
 
             payload = {
                 "ollama_enabled": True,
-                "bing_enabled": True,
-                "bing_scrapling_enabled": True,
-                "bing_browser_fallback_enabled": True,
+                "ollama_model": "qwen3:4b",
                 "ddgs_enabled": True,
                 "scrapling_enabled": True,
                 "playwright_enabled": True,
-                "search_order": ["bing", "ddgs"],
+                "search_order": ["ddgs"],
                 "retrieval_order": ["scrapling", "playwright"],
             }
             with patch("app.main.persist_provider_settings", return_value=main.provider_configuration_store.capture().configuration):

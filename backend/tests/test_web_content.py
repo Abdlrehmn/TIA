@@ -125,7 +125,7 @@ class ScraplingPageTests(unittest.TestCase):
         async def run():
             with (
                 patch.object(self.retriever, "_fetch_with_scrapling", new=AsyncMock(side_effect=OSError("network"))),
-                patch.object(web_content.search_provider, "_browser", browser),
+                patch.object(self.retriever, "_browser", browser),
             ):
                 enriched = await self.retriever._enrich_one(result)
             return enriched
@@ -146,7 +146,7 @@ class ScraplingPageTests(unittest.TestCase):
         async def run():
             with (
                 patch.object(self.retriever, "_fetch_with_scrapling", new=AsyncMock(return_value=("JS", "Please enable JavaScript to continue."))),
-                patch.object(web_content.search_provider, "_browser", browser),
+                patch.object(self.retriever, "_browser", browser),
             ):
                 return await self.retriever._enrich_one(result)
 
@@ -160,7 +160,7 @@ class ScraplingPageTests(unittest.TestCase):
         async def run():
             with (
                 patch.object(self.retriever, "_fetch_with_scrapling", new=AsyncMock(return_value=("Security Check", "Verify you are human to continue."))),
-                patch.object(web_content.search_provider, "_browser", browser),
+                patch.object(self.retriever, "_browser", browser),
             ):
                 return await self.retriever._enrich_one(result)
 
@@ -176,7 +176,7 @@ class ScraplingPageTests(unittest.TestCase):
         async def run():
             with (
                 patch.object(self.retriever, "_fetch_with_scrapling", new=AsyncMock(return_value=("", ""))),
-                patch.object(web_content.search_provider, "_browser", browser),
+                patch.object(self.retriever, "_browser", browser),
             ):
                 return await self.retriever._enrich_one(result)
 

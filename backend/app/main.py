@@ -44,6 +44,8 @@ from app.services.provider_registry import (
     provider_registry,
 )
 from app.services.provider_settings import (
+    OllamaModelsResponse,
+    OllamaModelName,
     ProviderSettingsPersistenceError,
     ProviderSettingsResponse,
     ProviderSettingsUpdate,
@@ -51,14 +53,13 @@ from app.services.provider_settings import (
     response_from_configuration,
     update_provider_settings as persist_provider_settings,
 )
-from app.services.web_content import retrieve_search_content
+from app.services.provider_status import check_provider_availability
+from app.services.web_content import retrieve_search_content, web_content_retriever
 from app.services.web_search import (
     WebSearchError,
     WebSearchResult,
     WebSearchTimeoutError,
     search_web,
-    start_web_search,
-    close_web_search,
 )
 from app.services.conversation_store import (
     ConflictError,
@@ -83,14 +84,14 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Initialize storage and shared search resources for this app process."""
+    """Initialize storage and load persisted settings for this app process."""
     await asyncio.to_thread(initialize_database)
     await asyncio.to_thread(load_saved_provider_settings)
-    await start_web_search()
+    await web_content_retriever.start()
     try:
         yield
     finally:
-        await close_web_search()
+        await web_content_retriever.close()
 
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
@@ -438,7 +439,7 @@ def runtime_status() -> RuntimeStatusResponse:
 
 
 @app.get(
-    "/api/v1/providers/settings",
+    "/api/v1/settings/providers",
     response_model=ProviderSettingsResponse,
     tags=["providers"],
 )
@@ -447,13 +448,20 @@ def get_provider_settings() -> ProviderSettingsResponse:
     return response_from_configuration(provider_configuration_store.capture().configuration)
 
 
+# Retain the original route while the documented canonical path follows /settings/...
+app.add_api_route(
+    "/api/v1/providers/settings", get_provider_settings,
+    methods=["GET"], response_model=ProviderSettingsResponse, include_in_schema=False,
+)
+
+
 @app.put(
-    "/api/v1/providers/settings",
+    "/api/v1/settings/providers",
     response_model=ProviderSettingsResponse,
     tags=["providers"],
 )
 def put_provider_settings(payload: ProviderSettingsUpdate) -> ProviderSettingsResponse:
-    """Validate, persist and publish provider switches and ordering."""
+    """Validate, persist and publish provider settings."""
     try:
         configuration = persist_provider_settings(payload)
     except ProviderSettingsPersistenceError:
@@ -461,6 +469,49 @@ def put_provider_settings(payload: ProviderSettingsUpdate) -> ProviderSettingsRe
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return response_from_configuration(configuration)
+
+
+app.add_api_route(
+    "/api/v1/providers/settings", put_provider_settings,
+    methods=["PUT"], response_model=ProviderSettingsResponse, include_in_schema=False,
+)
+
+
+@app.get("/api/v1/settings/models", response_model=OllamaModelsResponse, tags=["providers"])
+def get_ollama_models() -> OllamaModelsResponse:
+    """List installed models from the configured loopback Ollama instance."""
+    base_url = provider_configuration_store.capture().configuration.provider("ollama").base_url
+    try:
+        request = URLRequest(f"{base_url}/api/tags", headers={"Accept": "application/json"})
+        with urlopen(request, timeout=3) as response:
+            payload = json.loads(response.read(1_000_001))
+        raw_models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(raw_models, list):
+            raise ValueError("Invalid model list response")
+        models = []
+        for item in raw_models:
+            name = item.get("name") if isinstance(item, dict) else None
+            if isinstance(name, str) and name and len(name) <= 128:
+                models.append(OllamaModelName(name=name))
+        return OllamaModelsResponse(models=models)
+    except Exception as exc:
+        logger.info("Ollama model listing unavailable (%s).", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Ollama model listing is unavailable.") from None
+
+
+@app.post(
+    "/api/v1/settings/providers/check",
+    response_model=ProviderSettingsResponse,
+    tags=["providers"],
+)
+async def check_provider_statuses() -> ProviderSettingsResponse:
+    """Run bounded checks against the fixed, registered provider adapters."""
+    try:
+        await check_provider_availability()
+    except Exception as exc:
+        logger.warning("Provider availability checks could not complete (%s).", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Provider status checks are unavailable.") from None
+    return response_from_configuration(provider_configuration_store.capture().configuration)
 
 
 @app.put("/api/v1/conversations/{conversation_id}", tags=["conversations"])
@@ -748,7 +799,7 @@ async def saved_content_events(
 
 @app.post("/api/v1/chat/stream", tags=["chat"])
 async def stream_message(payload: ConversationChatRequest, request: Request) -> StreamingResponse:
-    """Stream local answers, optionally grounding current-information questions in Bing results."""
+    """Stream local answers, optionally grounding current-information questions in DDGS results."""
     snapshot = provider_configuration_store.capture()
     search_enabled = snapshot.web_search_enabled
     history = prepare_conversation_turn(payload)
@@ -783,9 +834,9 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
 
             async def retrieve_search_sources() -> list[WebSearchResult]:
                 # Keep browsing/citation instructions out of discovery and relevance scoring.
-                bing_query = " ".join(extract_search_query(payload.message).split())[:400]
-                trace(trace_id, "bing_query", query_chars=len(bing_query))
-                search_results = await search_web(bing_query, result_limit, snapshot=snapshot)
+                search_query = " ".join(extract_search_query(payload.message).split())[:400]
+                trace(trace_id, "search_query", query_chars=len(search_query))
+                search_results = await search_web(search_query, result_limit, snapshot=snapshot)
                 trace(trace_id, "relevant_results", count=len(search_results))
                 return await retrieve_search_content(search_results, snapshot=snapshot)
 
@@ -795,7 +846,7 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
                     if await request.is_disconnected():
                         search_task.cancel()
                         await asyncio.gather(search_task, return_exceptions=True)
-                        logger.info("Client disconnected while Bing search was running.")
+                        logger.info("Client disconnected while DDGS search was running.")
                         return
                     completed, _ = await asyncio.wait(
                         (search_task,),
@@ -818,7 +869,7 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
                 return
 
             if await request.is_disconnected():
-                logger.info("Client disconnected after Bing search completed.")
+                logger.info("Client disconnected after DDGS search completed.")
                 return
 
             context_results = bounded_search_results(results)
@@ -914,7 +965,7 @@ async def stream_message(payload: ConversationChatRequest, request: Request) -> 
 
 @app.post("/api/v1/search", response_model=WebSearchResponse, tags=["search"])
 async def web_search_endpoint(payload: WebSearchRequest) -> WebSearchResponse:
-    """Search Bing for text results without fetching result pages."""
+    """Search DDGS for text results without fetching result pages."""
     snapshot = provider_configuration_store.capture()
     if not snapshot.web_search_enabled:
         raise HTTPException(
@@ -925,9 +976,9 @@ async def web_search_endpoint(payload: WebSearchRequest) -> WebSearchResponse:
     try:
         results: list[WebSearchResult] = await search_web(payload.query, payload.max_results, snapshot=snapshot)
     except WebSearchTimeoutError:
-        raise HTTPException(status_code=504, detail="Bing search timed out.") from None
+        raise HTTPException(status_code=504, detail="DDGS search timed out.") from None
     except WebSearchError:
-        raise HTTPException(status_code=502, detail="Bing search is unavailable.") from None
+        raise HTTPException(status_code=502, detail="DDGS search is unavailable.") from None
 
     response_results = [
         WebSearchResultResponse(

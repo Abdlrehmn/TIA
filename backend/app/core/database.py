@@ -1,5 +1,6 @@
 """SQLite connection and schema migration helpers for TIA."""
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -7,7 +8,7 @@ from collections.abc import Iterator
 
 from app.core.config import DATABASE_PATH
 
-DATABASE_VERSION = 3
+DATABASE_VERSION = 5
 BUSY_TIMEOUT_MS = 5_000
 
 
@@ -90,7 +91,50 @@ def _migration_3(connection: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3}
+def _migration_4(connection: sqlite3.Connection) -> None:
+    """Add a dedicated row for provider preferences, separate from chat and memory."""
+    connection.execute(
+        """CREATE TABLE provider_preferences (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL CHECK (updated_at >= 0)
+        )"""
+    )
+    # Preserve settings written by early Milestone 3 builds during the schema move.
+    connection.execute(
+        """INSERT INTO provider_preferences(id, value, updated_at)
+           SELECT 1, value, updated_at FROM application_settings
+           WHERE key = 'provider_configuration'"""
+    )
+    connection.execute("DELETE FROM application_settings WHERE key = 'provider_configuration'")
+
+
+MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3, 4: _migration_4}
+
+
+def _migration_5(connection: sqlite3.Connection) -> None:
+    """Normalize persisted provider preferences to DDGS-only discovery."""
+    row = connection.execute("SELECT value FROM provider_preferences WHERE id = 1").fetchone()
+    if row is None:
+        return
+    try:
+        payload = json.loads(row[0])
+    except (TypeError, json.JSONDecodeError):
+        # Keep invalid user data intact so the settings loader can report it.
+        return
+    if not isinstance(payload, dict):
+        return
+    for key in ("bing_enabled", "bing_scrapling_enabled", "bing_browser_fallback_enabled"):
+        payload.pop(key, None)
+    payload["ddgs_enabled"] = True
+    payload["search_order"] = ["ddgs"]
+    connection.execute(
+        "UPDATE provider_preferences SET value = ? WHERE id = 1",
+        (json.dumps(payload, separators=(",", ":")),),
+    )
+
+
+MIGRATIONS[5] = _migration_5
 
 
 @contextmanager

@@ -23,11 +23,12 @@ class MigrationTests(unittest.TestCase):
         database.initialize_database(self.path)
         database.initialize_database(self.path)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("memory_records", names)
         self.assertIn("conversation_turns", names)
         self.assertIn("application_settings", names)
+        self.assertIn("provider_preferences", names)
 
     def test_real_version_one_data_survives_upgrade(self):
         conversation_id, user_id, assistant_id = str(uuid4()), str(uuid4()), str(uuid4())
@@ -50,13 +51,35 @@ class MigrationTests(unittest.TestCase):
 
         database.initialize_database(self.path)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             messages = connection.execute(
                 "SELECT id, role, content, sequence FROM messages ORDER BY sequence"
             ).fetchall()
             turns = connection.execute("SELECT count(*) FROM conversation_turns").fetchone()[0]
         self.assertEqual(messages, [(user_id, "user", "old user message", 1), (assistant_id, "assistant", "old reply", 2)])
         self.assertEqual(turns, 0, "pre-existing messages must not be assigned guessed turn provenance")
+
+    def test_version_three_provider_setting_is_moved_without_data_loss(self):
+        saved_value = '{"legacy":"provider preference"}'
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            database._migration_1(connection)
+            database._migration_2(connection)
+            database._migration_3(connection)
+            connection.execute(
+                "INSERT INTO application_settings(key,value,updated_at) VALUES(?,?,?)",
+                ("provider_configuration", saved_value, 123),
+            )
+            connection.execute("PRAGMA user_version = 3")
+        database.initialize_database(self.path)
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            row = connection.execute(
+                "SELECT value,updated_at FROM provider_preferences WHERE id=1"
+            ).fetchone()
+            old_row_count = connection.execute(
+                "SELECT count(*) FROM application_settings WHERE key='provider_configuration'"
+            ).fetchone()[0]
+        self.assertEqual(row, ('{"legacy":"provider preference","ddgs_enabled":true,"search_order":["ddgs"]}', 123))
+        self.assertEqual(old_row_count, 0)
 
     def test_failed_migration_rolls_back_its_partial_ddl(self):
         def broken_migration(connection):

@@ -136,8 +136,11 @@ Vite dev port is fixed to **1420** (`vite.config.ts` strictPort) to match
 - **Phase 4 (COMPLETE):** local Ollama chat, SSE streaming, and opt-in search
   are implemented.
 - **Phase 5 (IN PROGRESS):** Milestones 1 and 2 are complete. Milestone 3.1
-  adds authenticated API access, sequential migrations, and turn provenance.
-  Packaged backend process supervision remains incomplete.
+  adds authenticated API access and turn provenance. Milestone 3.2 adds
+  persistent provider preferences, authenticated provider/model settings APIs,
+  and SQLite schema version 4. Milestone 4 connects the Settings UI to those
+  APIs with installed-model selection and persisted provider controls. Packaged
+  backend process supervision remains incomplete.
 - **Still NOT implemented (do not implement without instruction):** memory
   extraction, memory APIs/approval UI, embeddings/RAG, voice libraries, browser
   automation, account switching, packaged backend supervision.

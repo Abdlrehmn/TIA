@@ -10,11 +10,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.database import connect_database
 from app.services.provider_registry import (
-    BingProviderConfig,
     ProviderConfiguration,
     ProviderConfigurationError,
     ProviderConfigurationStore,
@@ -27,7 +26,6 @@ from app.services.provider_registry import (
 
 logger = logging.getLogger(__name__)
 
-SETTINGS_KEY = "provider_configuration"
 _UPDATE_LOCK = threading.RLock()
 
 
@@ -36,35 +34,38 @@ class _StrictModel(BaseModel):
 
 
 class ProviderSettingsUpdate(_StrictModel):
-    """Only provider switches, Bing transport switches and role ordering are editable."""
+    """Only supported provider switches and retrieval ordering are editable."""
 
     ollama_enabled: bool
-    bing_enabled: bool
-    bing_scrapling_enabled: bool
-    bing_browser_fallback_enabled: bool
+    ollama_model: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
     ddgs_enabled: bool
     scrapling_enabled: bool
     playwright_enabled: bool
-    search_order: list[Literal["bing", "ddgs"]] = Field(min_length=2, max_length=2)
+    search_order: list[Literal["ddgs"]] = Field(min_length=1, max_length=1)
     retrieval_order: list[Literal["scrapling", "playwright"]] = Field(min_length=2, max_length=2)
+
+    @field_validator("ollama_model")
+    @classmethod
+    def validate_model_name(cls, value: str) -> str:
+        if "://" in value or value in {".", ".."}:
+            raise ValueError("Ollama model must be a model name, not a URL or path.")
+        return value
 
     @model_validator(mode="after")
     def validate_provider_selection(self) -> ProviderSettingsUpdate:
-        if set(self.search_order) != {"bing", "ddgs"}:
-            raise ValueError("Search order must contain Bing and DDGS exactly once.")
+        if not self.ollama_enabled:
+            raise ValueError("Ollama is the only registered model provider and must remain enabled.")
+        if self.search_order != ["ddgs"] or not self.ddgs_enabled:
+            raise ValueError("DDGS must be the only enabled search provider.")
         if set(self.retrieval_order) != {"scrapling", "playwright"}:
             raise ValueError("Retrieval order must contain Scrapling and Playwright exactly once.")
-        search_enabled = {"bing": self.bing_enabled, "ddgs": self.ddgs_enabled}
+        search_enabled = {"ddgs": self.ddgs_enabled}
         retrieval_enabled = {
             "scrapling": self.scrapling_enabled,
             "playwright": self.playwright_enabled,
         }
         if not any(search_enabled.values()):
             raise ValueError("At least one search provider must be enabled.")
-        if self.bing_enabled and not (
-            self.bing_scrapling_enabled or self.bing_browser_fallback_enabled
-        ):
-            raise ValueError("Enabled Bing requires at least one search method.")
         if not any(retrieval_enabled.values()):
             raise ValueError("At least one retrieval provider must be enabled.")
         if not search_enabled[self.search_order[0]]:
@@ -84,19 +85,10 @@ class OllamaSettingsResponse(BaseModel):
 
 
 class ProviderSwitchResponse(BaseModel):
-    provider_id: Literal["bing", "ddgs", "scrapling", "playwright"]
+    provider_id: Literal["ddgs", "scrapling", "playwright"]
     display_name: str
     role: Literal["search", "retrieval"]
     enabled: bool
-
-
-class BingSettingsResponse(BaseModel):
-    provider_id: Literal["bing"] = "bing"
-    display_name: Literal["Bing"] = "Bing"
-    role: Literal["search"] = "search"
-    enabled: bool
-    scrapling_enabled: bool
-    browser_fallback_enabled: bool
 
 
 class ProviderSelectionResponse(BaseModel):
@@ -106,31 +98,36 @@ class ProviderSelectionResponse(BaseModel):
 
 class ProviderSettingsResponse(BaseModel):
     ollama: OllamaSettingsResponse
-    bing: BingSettingsResponse
     ddgs: ProviderSwitchResponse
     scrapling: ProviderSwitchResponse
     playwright: ProviderSwitchResponse
+    model: ProviderSelectionResponse
     search: ProviderSelectionResponse
     retrieval: ProviderSelectionResponse
+    supported_provider_ids: dict[str, list[str]]
+    runtime_status: dict[str, Literal["unknown", "available", "degraded", "unavailable"]]
 
 
 class ProviderSettingsPersistenceError(RuntimeError):
     """Persisted provider settings could not be read or written safely."""
 
 
+class OllamaModelName(BaseModel):
+    name: str
+
+
+class OllamaModelsResponse(BaseModel):
+    models: list[OllamaModelName]
+
+
 def update_from_configuration(configuration: ProviderConfiguration) -> ProviderSettingsUpdate:
-    bing = configuration.provider("bing")
-    if not isinstance(bing, BingProviderConfig):
-        raise ProviderConfigurationError("Bing provider configuration is invalid.")
     return ProviderSettingsUpdate(
         ollama_enabled=configuration.provider("ollama").enabled,
-        bing_enabled=bing.enabled,
-        bing_scrapling_enabled=bing.scrapling_enabled,
-        bing_browser_fallback_enabled=bing.browser_fallback_enabled,
+        ollama_model=configuration.provider("ollama").model,
         ddgs_enabled=configuration.provider("ddgs").enabled,
         scrapling_enabled=configuration.provider("scrapling").enabled,
         playwright_enabled=configuration.provider("playwright").enabled,
-        search_order=list(configuration.selection("search").ordered_ids),
+        search_order=["ddgs"],
         retrieval_order=list(configuration.selection("retrieval").ordered_ids),
     )
 
@@ -143,29 +140,25 @@ def build_provider_configuration(
     """Apply the API allowlist while retaining every non-editable live setting."""
     editable = {
         "ollama": update.ollama_enabled,
-        "bing": update.bing_enabled,
         "ddgs": update.ddgs_enabled,
         "scrapling": update.scrapling_enabled,
         "playwright": update.playwright_enabled,
     }
     updated_providers = []
     for provider in current.providers:
-        if provider.provider_id == "bing":
-            if not isinstance(provider, BingProviderConfig):
-                raise ProviderConfigurationError("Bing provider configuration is invalid.")
+        if provider.provider_id == "ddgs":
+            provider = replace(provider, enabled=True)
+        else:
             provider = replace(
                 provider,
-                enabled=update.bing_enabled,
-                scrapling_enabled=update.bing_scrapling_enabled,
-                browser_fallback_enabled=update.bing_browser_fallback_enabled,
+                enabled=editable[provider.provider_id],
+                **({"model": update.ollama_model} if provider.provider_id == "ollama" else {}),
             )
-        else:
-            provider = replace(provider, enabled=editable[provider.provider_id])
         updated_providers.append(provider)
 
     selections = (
         current.selection("model"),
-        RoleSelection("search", update.search_order[0], tuple(update.search_order[1:])),
+        RoleSelection("search", "ddgs"),
         RoleSelection("retrieval", update.retrieval_order[0], tuple(update.retrieval_order[1:])),
     )
     result = ProviderConfiguration(tuple(updated_providers), selections)
@@ -175,22 +168,17 @@ def build_provider_configuration(
 
 def response_from_configuration(configuration: ProviderConfiguration) -> ProviderSettingsResponse:
     ollama = configuration.provider("ollama")
-    bing = configuration.provider("bing")
     ddgs = configuration.provider("ddgs")
     scrapling = configuration.provider("scrapling")
     playwright = configuration.provider("playwright")
     search = configuration.selection("search")
     retrieval = configuration.selection("retrieval")
+    model = configuration.selection("model")
     return ProviderSettingsResponse(
         ollama=OllamaSettingsResponse(
             enabled=ollama.enabled,
             model=ollama.model,
             endpoint=ollama.base_url,
-        ),
-        bing=BingSettingsResponse(
-            enabled=bing.enabled,
-            scrapling_enabled=bing.scrapling_enabled,
-            browser_fallback_enabled=bing.browser_fallback_enabled,
         ),
         ddgs=ProviderSwitchResponse(
             provider_id="ddgs", display_name="DDGS", role="search", enabled=ddgs.enabled
@@ -201,12 +189,20 @@ def response_from_configuration(configuration: ProviderConfiguration) -> Provide
         playwright=ProviderSwitchResponse(
             provider_id="playwright", display_name="Playwright", role="retrieval", enabled=playwright.enabled
         ),
+        model=ProviderSelectionResponse(
+            primary_id=model.primary_id, fallback_ids=list(model.fallback_ids)
+        ),
         search=ProviderSelectionResponse(
-            primary_id=search.primary_id, fallback_ids=list(search.fallback_ids)
+            primary_id=search.primary_id, fallback_ids=[]
         ),
         retrieval=ProviderSelectionResponse(
             primary_id=retrieval.primary_id, fallback_ids=list(retrieval.fallback_ids)
         ),
+        supported_provider_ids={
+            "model": ["ollama"], "search": ["ddgs"],
+            "retrieval": ["scrapling", "playwright"],
+        },
+        runtime_status={item.provider_id: item.state for item in provider_registry.availability_snapshot()},
     )
 
 
@@ -220,16 +216,24 @@ def load_saved_provider_settings(
     try:
         with connect_database(path) as connection:
             row = connection.execute(
-                "SELECT value FROM application_settings WHERE key = ?", (SETTINGS_KEY,)
+                "SELECT value FROM provider_preferences WHERE id = 1"
             ).fetchone()
     except Exception as exc:
         logger.warning("Provider settings could not be read from SQLite (%s).", type(exc).__name__)
         raise ProviderSettingsPersistenceError("Provider settings storage is unavailable.") from None
     if row is None:
-        return None
+        configuration = default_provider_configuration()
+        defaults = update_from_configuration(configuration)
+        _persist_provider_settings(defaults, path)
+        store.replace(configuration)
+        return configuration
 
     try:
-        parsed = ProviderSettingsUpdate.model_validate_json(row["value"])
+        saved_payload = json.loads(row["value"])
+        if isinstance(saved_payload, dict):
+            # Milestone 3.1 stored provider switches before model selection was editable.
+            saved_payload.setdefault("ollama_model", default_provider_configuration().provider("ollama").model)
+        parsed = ProviderSettingsUpdate.model_validate(saved_payload)
         configuration = build_provider_configuration(default_provider_configuration(), parsed, registry)
     except Exception as exc:
         logger.error("Persisted provider settings are invalid (%s).", type(exc).__name__)
@@ -243,10 +247,10 @@ def _persist_provider_settings(update: ProviderSettingsUpdate, path: Path | str 
     try:
         with connect_database(path) as connection:
             connection.execute(
-                """INSERT INTO application_settings(key, value, updated_at)
-                   VALUES (?, ?, ?)
-                   ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
-                (SETTINGS_KEY, serialized, int(time.time() * 1000)),
+                """INSERT INTO provider_preferences(id, value, updated_at)
+                   VALUES (1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                (serialized, int(time.time() * 1000)),
             )
     except Exception as exc:
         logger.warning("Provider settings could not be saved to SQLite (%s).", type(exc).__name__)

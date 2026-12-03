@@ -47,6 +47,16 @@ _INSTRUCTION_SUFFIX = re.compile(
     r"[^.!?]*[.!?]?$",
     re.IGNORECASE,
 )
+_COLLOQUIAL_ABBREVIATIONS = (
+    (re.compile(r"\babt\b", re.IGNORECASE), "about"),
+)
+
+
+def _normalize_colloquial_query(value: str) -> str:
+    """Expand common chat abbreviations before providers and relevance checks."""
+    for pattern, replacement in _COLLOQUIAL_ABBREVIATIONS:
+        value = pattern.sub(replacement, value)
+    return value
 
 
 def extract_search_query(message: str) -> str:
@@ -65,6 +75,7 @@ def extract_search_query(message: str) -> str:
             continue
         candidate = _BROWSING_PREFIX.sub("", candidate).strip(" \t,;:")
         candidate = _INSTRUCTION_SUFFIX.sub("", candidate).strip(" \t,;:")
+        candidate = _normalize_colloquial_query(candidate)
         if candidate and not _SOURCE_INSTRUCTION.fullmatch(candidate):
             topic.append(candidate)
     return " ".join(topic) or " ".join(message.split())

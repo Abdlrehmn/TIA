@@ -33,20 +33,6 @@ class OllamaProviderConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class BingProviderConfig:
-    provider_id: Literal["bing"]
-    display_name: str
-    role: Literal["search"]
-    enabled: bool
-    region: str
-    safesearch: str
-    timeout_seconds: int
-    max_results: int
-    scrapling_enabled: bool
-    browser_fallback_enabled: bool
-
-
-@dataclass(frozen=True, slots=True)
 class DDGSProviderConfig:
     provider_id: Literal["ddgs"]
     display_name: str
@@ -84,12 +70,11 @@ class PlaywrightProviderConfig:
 
 ProviderConfig: TypeAlias = (
     OllamaProviderConfig
-    | BingProviderConfig
     | DDGSProviderConfig
     | ScraplingProviderConfig
     | PlaywrightProviderConfig
 )
-SearchProviderConfig: TypeAlias = BingProviderConfig | DDGSProviderConfig
+SearchProviderConfig: TypeAlias = DDGSProviderConfig
 RetrievalProviderConfig: TypeAlias = ScraplingProviderConfig | PlaywrightProviderConfig
 
 
@@ -311,7 +296,7 @@ class ProviderRegistry:
                 raise ProviderConfigurationError("Ollama requires a loopback URL, model, and keep-alive value.")
             if provider_config.timeout_seconds <= 0:
                 raise ProviderConfigurationError("Ollama timeout must be greater than zero.")
-        elif isinstance(provider_config, (BingProviderConfig, DDGSProviderConfig)):
+        elif isinstance(provider_config, DDGSProviderConfig):
             if (
                 not re.fullmatch(r"[a-z]{2}-[a-z]{2}", provider_config.region)
                 or provider_config.safesearch not in {"on", "moderate", "off"}
@@ -319,11 +304,6 @@ class ProviderRegistry:
                 or not 1 <= provider_config.max_results <= 20
             ):
                 raise ProviderConfigurationError("Search provider settings are outside their supported bounds.")
-            if isinstance(provider_config, BingProviderConfig) and (
-                not isinstance(provider_config.scrapling_enabled, bool)
-                or not isinstance(provider_config.browser_fallback_enabled, bool)
-            ):
-                raise ProviderConfigurationError("Bing transport-fallback states must be boolean.")
         elif isinstance(provider_config, (ScraplingProviderConfig, PlaywrightProviderConfig)):
             if (
                 not 1 <= provider_config.page_timeout_seconds <= 30
@@ -351,18 +331,6 @@ def default_provider_configuration() -> ProviderConfiguration:
                 model=config.OLLAMA_MODEL,
                 timeout_seconds=config.OLLAMA_TIMEOUT_SECONDS,
                 keep_alive=config.OLLAMA_KEEP_ALIVE,
-            ),
-            BingProviderConfig(
-                provider_id="bing",
-                display_name="Bing",
-                role="search",
-                enabled=True,
-                region=config.WEB_SEARCH_REGION,
-                safesearch=config.WEB_SEARCH_SAFESEARCH,
-                timeout_seconds=config.WEB_SEARCH_TIMEOUT_SECONDS,
-                max_results=config.WEB_SEARCH_MAX_RESULTS,
-                scrapling_enabled=True,
-                browser_fallback_enabled=True,
             ),
             DDGSProviderConfig(
                 provider_id="ddgs",
@@ -397,7 +365,7 @@ def default_provider_configuration() -> ProviderConfiguration:
         ),
         selections=(
             RoleSelection("model", "ollama"),
-            RoleSelection("search", "bing", ("ddgs",)),
+            RoleSelection("search", "ddgs"),
             RoleSelection("retrieval", "scrapling", ("playwright",)),
         ),
     )
@@ -462,7 +430,6 @@ class ProviderConfigurationStore:
 provider_registry = ProviderRegistry()
 for _registration in (
     ProviderRegistration("ollama", "Ollama", "model", OllamaProviderConfig),
-    ProviderRegistration("bing", "Bing", "search", BingProviderConfig),
     ProviderRegistration("ddgs", "DDGS", "search", DDGSProviderConfig),
     ProviderRegistration("scrapling", "Scrapling", "retrieval", ScraplingProviderConfig),
     ProviderRegistration("playwright", "Playwright", "retrieval", PlaywrightProviderConfig),

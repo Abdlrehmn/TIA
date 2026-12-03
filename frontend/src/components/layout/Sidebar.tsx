@@ -2,6 +2,7 @@ import { MessageSquarePlus, Settings } from "lucide-react";
 import type { Conversation } from "../../types/chat";
 import { formatTime } from "../../lib/time";
 import { Orb } from "../ui/Orb";
+import { Button } from "../ui/Button";
 
 interface SidebarProps {
   conversations: Conversation[];
@@ -32,13 +33,14 @@ export function Sidebar({
       </div>
 
       <div className="px-3">
-        <button
+        <Button
           onClick={onNewChat}
-          className="flex w-full items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-sm font-semibold text-accent transition-colors hover:bg-accent/20"
+          variant="accent"
+          className="w-full justify-start font-semibold"
         >
           <MessageSquarePlus size={16} />
           New Chat
-        </button>
+        </Button>
       </div>
 
       <div className="mt-5 px-4 text-[11px] font-semibold tracking-wider text-faint uppercase">

@@ -33,11 +33,15 @@ export function ConversationArea({ conversation, waitingAssistantMessageId, isSy
         <WelcomeMessage />
       ) : (
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
-          {conversation?.messages.map((message) => (
-            message.id === waitingAssistantMessageId && message.content.length === 0
-              ? <AssistantLoadingSkeleton key={message.id} createdAt={message.createdAt} />
-              : <MessageBubble key={message.id} message={message} />
-          ))}
+          {conversation?.messages.map((message) => {
+            const isUnstartedAssistant = message.role === "assistant" &&
+              message.content.length === 0 && message.completed === false;
+            if (isUnstartedAssistant && message.id !== waitingAssistantMessageId) return null;
+            if (isUnstartedAssistant) {
+              return <AssistantLoadingSkeleton key={message.id} createdAt={message.createdAt} />;
+            }
+            return <MessageBubble key={message.id} message={message} />;
+          })}
         </div>
       )}
     </div>

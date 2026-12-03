@@ -38,12 +38,14 @@ _FIELD_STRENGTH = {"title": 1.0, "snippet": 0.8, "url": 0.7}
 _STOPWORDS = frozenset(
     """
     a an and are as at be been being but by can could did do does doing for from had has have
-    how i if in into is it its me my of on or our please should so than that the their them then
+    hey how i if in into is it its me my of on or our please should so than that the their them then
     there these they this those to us was we were what whats when where which who whom whose why
     will with would you your about any some tell show give find get know want need like
     latest newest recent recently current currently today tonight yesterday tomorrow now right
     date week month year ago last next soon just still live breaking up
     ki ka ke kya hai hain mein ko se ne ho aaj abhi filhaal waqt kal taaza haal
+    aur par pe yeh woh kab kahan kaun kyun tak liye batao bataiye bataen mujhe mera meri
+    kitna kitni kaisa kaisi wala wali
     """.split()
 )
 
@@ -53,7 +55,7 @@ _GENERIC_TERMS = frozenset(
     stable version release news price cost rate exchange best top good new update info information official
     number list guide review compare vs versus happen happened work use used using example
     meaning definition download available launch announce announcement report result score
-    win won winner match game
+    win won winner match game khabar khabrein mausam qeemat qeematein kimat nateeja
     """.split()
 )
 
@@ -80,6 +82,15 @@ _ABBREVIATIONS: dict[str, tuple[str, ...]] = {
     # code as the default variant while allowing the common name token too.
     "usd": ("dollar",),
     "pkr": ("rupee",),
+    # Roman Urdu subject words (also recognised by search_intent) describe the
+    # kind of fact wanted; English results express them with these words.
+    "khabar": ("news",),
+    "khabrein": ("news",),
+    "mausam": ("weather",),
+    "qeemat": ("price",),
+    "qeematein": ("price",),
+    "kimat": ("price",),
+    "nateeja": ("result",),
 }
 _REVERSE_ABBREVIATIONS = {
     expansion[0]: abbreviation
@@ -176,7 +187,12 @@ def _token_matches(needle: str, tokens: set[str], raw: str) -> bool:
 
 
 def _term_matches(term: QueryTerm, tokens: set[str], raw: str) -> bool:
-    return any(all(_token_matches(part, tokens, raw) for part in variant) for variant in term.variants)
+    # Field tokens are singularized, so expansion parts must be as well
+    # ("news" is stored as "new"; "windows" as "window").
+    return any(
+        all(_token_matches(_singular(part), tokens, raw) for part in variant)
+        for variant in term.variants
+    )
 
 
 def _url_text(url: str) -> str:

@@ -36,6 +36,20 @@ class SearchQueryExtractionTests(unittest.TestCase):
         message = "What are the latest AI developments? Use web search and cite sources."
         self.assertEqual(extract_search_query(message), "What are the latest AI developments?")
 
+    def test_common_chat_abbreviation_does_not_become_a_relevance_topic(self):
+        message = "hey tell me abt today news"
+        topic = extract_search_query(message)
+        self.assertEqual(topic, "hey tell me about today news")
+        self.assertTrue(needs_web_search(message))
+        headline = WebSearchResult(
+            "Pakistan news today",
+            "https://www.bbc.com/news",
+            "Latest headlines and breaking news from Pakistan.",
+            None,
+        )
+        self.assertEqual(extract_query_terms(topic), extract_query_terms("today news"))
+        self.assertEqual(filter_relevant_results(topic, [headline]), [headline])
+
     def test_roman_urdu_topic_survives_english_source_instruction(self):
         message = "Aaj Lahore ka mausam kaisa hai? Please provide clickable sources."
         self.assertEqual(extract_search_query(message), "Aaj Lahore ka mausam kaisa hai?")
@@ -44,7 +58,7 @@ class SearchQueryExtractionTests(unittest.TestCase):
         message = "Search the web for the latest Python release and provide sources."
         self.assertEqual(extract_search_query(message), "the latest Python release")
 
-    def test_chat_passes_extracted_query_to_bing(self):
+    def test_chat_passes_extracted_query_to_search(self):
         request = MagicMock()
         request.is_disconnected = AsyncMock(return_value=False)
 
@@ -61,6 +75,26 @@ class SearchQueryExtractionTests(unittest.TestCase):
                     pass
             search.assert_awaited_once()
             self.assertEqual(search.await_args.args[0], PYTHON_QUESTION)
+
+        asyncio.run(run())
+
+    def test_chat_sends_normalized_abbreviation_to_search(self):
+        request = MagicMock()
+        request.is_disconnected = AsyncMock(return_value=False)
+
+        async def run():
+            with (
+                patch.object(main.provider_configuration_store, "_web_search_enabled", True),
+                patch("app.main.search_web", new=AsyncMock(return_value=[])) as search,
+            ):
+                response = await main.stream_message(
+                    main.TestMessageRequest(message="tell me abt today news"),
+                    request,
+                )
+                async for _ in response.body_iterator:
+                    pass
+            search.assert_awaited_once()
+            self.assertEqual(search.await_args.args[0], "tell me about today news")
 
         asyncio.run(run())
 

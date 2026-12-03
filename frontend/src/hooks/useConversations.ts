@@ -9,6 +9,15 @@ function makeConversation(): Conversation {
   return { id: uid(), title: "New chat", createdAt: Date.now(), messages: [] };
 }
 
+function removeEmptyPendingReplies(conversations: Conversation[]): Conversation[] {
+  return conversations.map((conversation) => ({
+    ...conversation,
+    messages: conversation.messages.filter((message) =>
+      message.role !== "assistant" || message.content.length > 0 || message.completed !== false,
+    ),
+  }));
+}
+
 /** Derive a conversation title from its first user message. */
 function titleFrom(text: string): string {
   const trimmed = text.trim().replace(/\s+/g, " ");
@@ -43,14 +52,14 @@ function mergePersistedWithLive(persisted: Conversation[], live: Conversation[])
  */
 export function useConversations() {
   const [conversations, setConversations] = useState<Conversation[]>(
-    () => loadConversations() ?? [],
+    () => removeEmptyPendingReplies(loadConversations() ?? []),
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [isSynchronizing, setIsSynchronizing] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    const local = loadConversations() ?? [];
+    const local = removeEmptyPendingReplies(loadConversations() ?? []);
     void synchronizeConversations(local).then((persisted) => {
       if (cancelled) return;
       setConversations((current) => mergePersistedWithLive(persisted, current));

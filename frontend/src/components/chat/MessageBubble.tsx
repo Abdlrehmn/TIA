@@ -14,7 +14,7 @@ const markdownComponents: Components = {
         href={href}
         target={isExternal ? "_blank" : undefined}
         rel={isExternal ? "noopener noreferrer" : undefined}
-        className="text-accent underline underline-offset-2 hover:text-ink"
+        className="text-accent-text underline underline-offset-2 hover:text-ink"
       >
         {children}
       </a>
@@ -35,7 +35,7 @@ const markdownComponents: Components = {
     </blockquote>
   ),
   code: ({ children }) => (
-    <code className="rounded bg-raised px-1 py-0.5 font-mono text-[0.85em] text-accent">
+    <code className="rounded bg-raised px-1 py-0.5 font-mono text-[0.85em] text-accent-text">
       {children}
     </code>
   ),
@@ -94,7 +94,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         )}
         <p
           className={`mt-1 text-[10px] ${
-            isUser ? "text-right text-accent/50" : "text-faint"
+            isUser ? "text-right text-faint" : "text-faint"
           }`}
         >
           {formatTime(message.createdAt)}

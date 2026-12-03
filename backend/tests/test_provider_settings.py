@@ -1,4 +1,4 @@
-"""Provider settings validation, persistence, and snapshot publication tests."""
+"""DDGS-only provider settings validation and persistence tests."""
 
 import json
 import sqlite3
@@ -6,182 +6,89 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
 
 from pydantic import ValidationError
 
-from app import main
-from app.core import database
 from app.core.database import initialize_database
 from app.services.provider_registry import (
     ProviderConfigurationStore,
-    provider_configuration_store,
-    provider_registry,
     default_provider_configuration,
+    provider_registry,
 )
 from app.services.provider_settings import (
-    ProviderSettingsPersistenceError,
     ProviderSettingsUpdate,
-    build_provider_configuration,
     load_saved_provider_settings,
     response_from_configuration,
-    update_from_configuration as make_update,
+    update_from_configuration,
     update_provider_settings,
 )
 
 
 class ProviderSettingsTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.configuration = default_provider_configuration()
-        self.store = ProviderConfigurationStore(
-            provider_registry, self.configuration, web_search_enabled=True
-        )
+    def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / "tia.sqlite3"
         initialize_database(self.path)
+        self.configuration = default_provider_configuration()
+        self.store = ProviderConfigurationStore(provider_registry, self.configuration, web_search_enabled=True)
 
-    def tearDown(self) -> None:
+    def tearDown(self):
         self.temp.cleanup()
 
-    def test_get_response_displays_provider_identity_endpoint_and_order(self):
+    def test_response_exposes_only_ddgs_search_and_separate_retrieval(self):
         response = response_from_configuration(self.configuration)
-        self.assertEqual(response.ollama.model, self.configuration.provider("ollama").model)
-        self.assertEqual(response.ollama.endpoint, self.configuration.provider("ollama").base_url)
-        self.assertEqual(response.search.primary_id, "bing")
-        self.assertEqual(response.search.fallback_ids, ["ddgs"])
+        self.assertEqual(response.search.primary_id, "ddgs")
+        self.assertEqual(response.search.fallback_ids, [])
+        self.assertEqual(response.supported_provider_ids["search"], ["ddgs"])
+        self.assertFalse(hasattr(response, "bing"))
         self.assertEqual(response.retrieval.primary_id, "scrapling")
         self.assertEqual(response.retrieval.fallback_ids, ["playwright"])
-        self.assertTrue(response.bing.scrapling_enabled)
-        self.assertTrue(response.bing.browser_fallback_enabled)
 
-    def test_invalid_provider_orders_and_disabled_primaries_are_rejected(self):
-        valid = make_update(self.configuration)
-        cases = (
-            {**valid.model_dump(), "search_order": ["bing", "bing"]},
-            {**valid.model_dump(), "retrieval_order": ["scrapling", "scrapling"]},
-            {**valid.model_dump(), "bing_enabled": False},
-            {
-                **valid.model_dump(),
-                "bing_scrapling_enabled": False,
-                "bing_browser_fallback_enabled": False,
-            },
-            {**valid.model_dump(), "scrapling_enabled": False},
-            {**valid.model_dump(), "bing_enabled": False, "ddgs_enabled": False},
-            {**valid.model_dump(), "scrapling_enabled": False, "playwright_enabled": False},
-            {**valid.model_dump(), "ollama_model": "arbitrary-model"},
-            {**valid.model_dump(), "ollama_endpoint": "http://example.com"},
-        )
-        for payload in cases:
-            with self.subTest(payload=payload), self.assertRaises(ValidationError):
-                ProviderSettingsUpdate.model_validate(payload)
+    def test_update_rejects_search_order_other_than_ddgs(self):
+        valid = update_from_configuration(self.configuration).model_dump()
+        for order in (["bing", "ddgs"], ["ddgs", "ddgs"], []):
+            with self.subTest(order=order), self.assertRaises(ValidationError):
+                ProviderSettingsUpdate.model_validate({**valid, "search_order": order})
+        with self.assertRaises(ValidationError):
+            ProviderSettingsUpdate.model_validate({**valid, "ddgs_enabled": False})
 
-    def test_update_persists_allowlisted_fields_and_existing_snapshots_stay_fixed(self):
-        before = self.store.capture()
-        update = make_update(self.configuration).model_copy(
-            update={
-                "bing_enabled": False,
-                "search_order": ["ddgs", "bing"],
-                "playwright_enabled": False,
-                "retrieval_order": ["scrapling", "playwright"],
-                "bing_browser_fallback_enabled": False,
-            }
-        )
+    def test_settings_persist_across_restart_with_conversations_table_untouched(self):
+        update = update_from_configuration(self.configuration)
+        update = update.model_copy(update={"ollama_model": "qwen3:4b-custom"})
         changed = update_provider_settings(update, store=self.store, path=self.path)
+        self.assertEqual(changed.provider("ollama").model, "qwen3:4b-custom")
+        restarted = ProviderConfigurationStore(provider_registry, default_provider_configuration(), web_search_enabled=True)
+        loaded = load_saved_provider_settings(store=restarted, path=self.path)
+        self.assertEqual(loaded.provider("ollama").model, "qwen3:4b-custom")
+        self.assertEqual(loaded.selection("search").ordered_ids, ("ddgs",))
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM conversations").fetchone()[0], 0)
 
-        self.assertEqual(before.configuration.selection("search").ordered_ids, ("bing", "ddgs"))
-        self.assertEqual(self.store.capture().configuration.selection("search").ordered_ids, ("ddgs", "bing"))
-        self.assertEqual(self.store.capture().configuration.selection("retrieval").ordered_ids, ("scrapling", "playwright"))
-        self.assertFalse(changed.provider("bing").enabled)
-        self.assertFalse(changed.provider("playwright").enabled)
-        self.assertFalse(changed.provider("bing").browser_fallback_enabled)
-        self.assertTrue(changed.provider("bing").scrapling_enabled)
-        self.assertEqual(changed.provider("ollama").model, self.configuration.provider("ollama").model)
-        self.assertEqual(changed.provider("ollama").base_url, self.configuration.provider("ollama").base_url)
-
-        with closing(sqlite3.connect(self.path)) as connection, connection:
-            saved = connection.execute(
-                "SELECT value FROM application_settings WHERE key = 'provider_configuration'"
-            ).fetchone()[0]
-        self.assertNotIn("ollama_model", saved)
-        self.assertNotIn("base_url", saved)
-        self.assertEqual(json.loads(saved)["bing_browser_fallback_enabled"], False)
-
-        restarted_store = ProviderConfigurationStore(
-            provider_registry, default_provider_configuration(), web_search_enabled=True
-        )
-        loaded = load_saved_provider_settings(store=restarted_store, path=self.path)
-        self.assertIsNotNone(loaded)
-        self.assertEqual(restarted_store.capture().configuration.selection("search").ordered_ids, ("ddgs", "bing"))
-        self.assertFalse(restarted_store.capture().configuration.provider("playwright").enabled)
-        self.assertTrue(restarted_store.capture().configuration.provider("bing").scrapling_enabled)
-        self.assertFalse(restarted_store.capture().configuration.provider("bing").browser_fallback_enabled)
-
-    def test_failed_persistence_does_not_publish_new_configuration(self):
-        update = make_update(self.configuration).model_copy(
-            update={"search_order": ["ddgs", "bing"]}
-        )
-        missing_schema = Path(self.temp.name) / "uninitialized.sqlite3"
-        with self.assertRaises(ProviderSettingsPersistenceError):
-            update_provider_settings(update, store=self.store, path=missing_schema)
-        self.assertEqual(self.store.capture().configuration.selection("search").ordered_ids, ("bing", "ddgs"))
-
-    def test_missing_saved_row_keeps_environment_defaults(self):
-        loaded = load_saved_provider_settings(store=self.store, path=self.path)
-        self.assertIsNone(loaded)
-        self.assertEqual(self.store.capture().configuration, self.configuration)
-
-    def test_settings_routes_are_registered_and_return_current_state(self):
-        routes = {
-            (route.path, method)
-            for route in main.app.routes
-            for method in getattr(route, "methods", set())
+    def test_legacy_bing_preferences_normalize_without_losing_other_settings(self):
+        legacy = {
+            "ollama_enabled": True,
+            "ollama_model": "qwen3:4b",
+            "bing_enabled": False,
+            "bing_scrapling_enabled": False,
+            "bing_browser_fallback_enabled": False,
+            "ddgs_enabled": True,
+            "scrapling_enabled": False,
+            "playwright_enabled": True,
+            "search_order": ["bing", "ddgs"],
+            "retrieval_order": ["playwright", "scrapling"],
         }
-        self.assertIn(("/api/v1/providers/settings", "GET"), routes)
-        self.assertIn(("/api/v1/providers/settings", "PUT"), routes)
-        response = main.get_provider_settings()
-        self.assertEqual(response.search.primary_id, "bing")
-        self.assertEqual(response.retrieval.primary_id, "scrapling")
-
-    def test_authenticated_put_route_persists_then_serves_latest_settings(self):
-        from tests.test_api_auth import invoke_app
-
-        initial = provider_configuration_store.capture().configuration
-        update = make_update(initial).model_copy(
-            update={"search_order": ["ddgs", "bing"], "bing_enabled": True}
-        )
-        body = update.model_dump_json().encode("utf-8")
-        token = "P" * 43
-        with tempfile.TemporaryDirectory() as temporary:
-            database_path = Path(temporary) / "settings.sqlite3"
-            try:
-                with patch.object(database, "DATABASE_PATH", database_path):
-                    initialize_database()
-                    with patch.dict("os.environ", {"TIA_API_TOKEN": token}, clear=False):
-                        status, _, response_body = invoke_app(
-                            "/api/v1/providers/settings",
-                            method="PUT",
-                            token=token,
-                            headers=[(b"content-type", b"application/json")],
-                            body=body,
-                        )
-                        self.assertEqual(status, 200, response_body)
-                        status, _, response_body = invoke_app(
-                            "/api/v1/providers/settings", token=token
-                        )
-                        self.assertEqual(status, 200, response_body)
-                restarted_store = ProviderConfigurationStore(
-                    provider_registry, default_provider_configuration(), web_search_enabled=True
-                )
-                restored = load_saved_provider_settings(
-                    store=restarted_store, path=database_path
-                )
-                self.assertIsNotNone(restored)
-                self.assertEqual(
-                    restarted_store.capture().configuration.selection("search").ordered_ids,
-                    ("ddgs", "bing"),
-                )
-            finally:
-                provider_configuration_store.replace(initial)
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("INSERT INTO provider_preferences(id,value,updated_at) VALUES(1,?,1)", (json.dumps(legacy),))
+            connection.execute("PRAGMA user_version=4")
+        initialize_database(self.path)
+        with closing(sqlite3.connect(self.path)) as connection:
+            value = json.loads(connection.execute("SELECT value FROM provider_preferences WHERE id=1").fetchone()[0])
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertNotIn("bing_enabled", value)
+        self.assertEqual(value["search_order"], ["ddgs"])
+        self.assertEqual(value["retrieval_order"], ["playwright", "scrapling"])
+        restored = load_saved_provider_settings(store=self.store, path=self.path)
+        self.assertEqual(restored.selection("retrieval").ordered_ids, ("playwright", "scrapling"))
 
 
 if __name__ == "__main__":

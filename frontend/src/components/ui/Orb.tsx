@@ -7,7 +7,7 @@ interface OrbProps {
 export function Orb({ size, className }: OrbProps) {
   return (
     <div
-      className={`flex shrink-0 items-center justify-center rounded-full border border-accent/25 bg-linear-to-br from-raised to-abyss font-bold text-accent ${className ?? ""}`}
+      className={`flex shrink-0 items-center justify-center rounded-full border border-accent/25 bg-linear-to-br from-raised to-abyss font-bold text-accent-text ${className ?? ""}`}
       style={{ width: size, height: size, fontSize: size * 0.32 }}
     >
       T

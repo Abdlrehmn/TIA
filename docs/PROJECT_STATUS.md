@@ -21,17 +21,26 @@ local model; voice and computer task features remain unimplemented.
   answer content through FastAPI SSE; Milestone 3A adds an opt-in backend
   web-search endpoint; Milestone 3B adds deterministic search selection
   and bounded search context for current-information chat requests. Phase 5
-  Milestone 2 makes Bing via Scrapling and a shared Playwright Chromium
-  fallback the primary discovery path. DDGS is retained as a secondary provider
-  when Bing has no topic-relevant results. Search remains disabled by default.
+  Milestone 2 uses DDGS as the sole search discovery provider. Scrapling is the
+  primary webpage retrieval path and Playwright is its fallback. Search remains
+  disabled by default.
 - **Phase 5: IN PROGRESS** — Milestone 1 SQLite conversation schema/API and
   Milestone 2 conversation-aware Qwen context, completed response persistence,
   and frontend synchronization are implemented. Milestone 3.1 adds fail-closed local API authentication, exact app origins,
-  sequential schema version 2 migrations, and conversation turn provenance.
-  The web-search migration milestones replace DDGS with Bing via Scrapling and
-  a shared Playwright fallback, then fetch bounded source-page text for chat.
+  sequential schema version 4 migrations, and conversation turn provenance.
+  Milestone 3.2 adds persistent provider preferences, authenticated settings
+  and local Ollama model-list APIs, immutable request snapshots, and validated
+  atomic settings updates. Milestone 4 connects the Settings modal to those APIs,
+  including installed-model selection, provider ordering, independent browser
+  fallback controls, draft/save/discard behavior, and error/loading states.
+  Provider cards now include on-demand online checks, with runtime results held
+  in memory and a manual recheck control. Search query normalization now
+  expands common chat abbreviations such as “abt” before relevance filtering.
+  The web-search implementation uses DDGS for discovery and fetches bounded
+  source-page text using Scrapling with Playwright fallback.
   DNS-pinned requests, redirects, response size, context size, and browser
-  subrequests are guarded. Live search and both fetch methods were verified.
+  subrequests are guarded. Earlier live checks predate the DDGS-only
+  implementation; DDGS live reliability has not yet been re-verified.
   Production Python backend bundling and supervised private token bootstrap
   remain incomplete.
 
@@ -76,23 +85,22 @@ These are owner-reported results; this review did not rerun them.
   `TIA_OLLAMA_SYSTEM_PROMPT`; model residency defaults to 10 minutes and can
   be configured with `TIA_OLLAMA_KEEP_ALIVE`.
 - Multi-turn chat context is retrieved from SQLite and bounded to 12 recent
-  messages and 12,000 characters by default. Ollama health reporting is not
-  implemented.
-- `POST /api/v1/search` performs an explicit Bing result search only when
-  `TIA_WEB_SEARCH_ENABLED=true`. Scrapling `AsyncFetcher` is primary; a shared
-  headless Chromium browser through Playwright is used when Scrapling fails,
-  is blocked, times out, or returns no valid results. The API response schema,
-  authentication, and chat SSE contract are unchanged. Results include
-  validated titles, public URLs, and snippets; the backend does not fetch
-  result pages. Bing redirects, ads, malformed URLs, private/local destinations,
-  and duplicate URLs are rejected. Bing receives the query when opt-in search
-  runs. DDGS is used as a secondary discovery provider when Bing has no relevant
-  results. Mocked tests cover
-  provider failure, fallback, validation, concurrency, lifecycle, and API
-  behavior. Live search returned three results and Scrapling extracted all three pages;
-  a forced Playwright page fetch extracted Python.org through the safe proxy.
+  messages and 12,000 characters by default. Settings can probe Ollama and
+  configured search/retrieval providers; availability is runtime-only and is
+  not persisted. Checks use fixed queries or a fixed public test page.
+- `POST /api/v1/search` performs a DDGS discovery request only when
+  `TIA_WEB_SEARCH_ENABLED=true`. Results are relevance filtered, URL validated,
+  deduplicated, and returned with titles, public URLs, and snippets. Chat may
+  retrieve bounded page content separately: Scrapling is primary and Playwright
+  is its fallback. DDGS live reliability has not yet been re-verified after this
+  provider change. Mocked tests cover empty results, failures, validation,
+  relevance, settings migration, retrieval fallback, and API behavior.
 - Voice input, speech output, wake word, and microphone capture are absent.
-- Settings are a static interface, not application configuration.
+- The Settings UI now reads and writes provider preferences through authenticated
+  backend APIs. Model selection is limited to names returned by local Ollama;
+  provider availability checks are available on open and on demand. The status
+  UI and save/toggle workflow were exercised with mocked provider responses;
+  real provider availability depends on the user's current network/services.
 - React synchronizes localStorage with SQLite on startup and preserves stable
   conversation/message UUIDs. Browser data is not removed by import. Conflicting
   records or offline backend errors leave localStorage available; no merge UI
@@ -119,7 +127,7 @@ These are owner-reported results; this review did not rerun them.
 | 2 | Python FastAPI backend foundation | **Complete** |
 | 3 | Frontend/backend communication | **Complete; Milestones 1 and 2 complete** |
 | 4 | Ollama integration | **Complete; Milestones 1, 2A, 2B, 2C, 3A, and 3B implemented** |
-| 5 | SQLite persistence, conversation context, security and agent/tool work | **In progress; Milestones 1, 2 and 3.1 implemented; production bootstrap and later milestones remain** |
+| 5 | SQLite persistence, conversation context, security and agent/tool work | **In progress; Milestones 1, 2, 3.1, 3.2 and 4 implemented; production bootstrap and later milestones remain** |
 | 6 | Speech recognition | Planned |
 | 7 | Text-to-speech | Planned |
 | 8 | Desktop and browser automation | Planned |

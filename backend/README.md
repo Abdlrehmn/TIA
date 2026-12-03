@@ -44,16 +44,9 @@ Python backend. A packaged Python runtime and private per-launch handoff need a
 separate implementation. Until then a packaged build without trusted external
 bootstrap fails closed and cannot use the local API.
 
-## Optional Bing text search
+## Optional DDGS text search
 
-The backend searches Bing for result titles, public URLs, and snippets. It
-uses Scrapling first and a shared headless Chromium browser through Playwright
-if Scrapling times out, is blocked, or produces no valid results. If Bing
-returns no results that pass topic relevance checks, the backend tries the
-already-installed DDGS metasearch provider and applies the same relevance and
-URL validation. It never sends an all-rejected result set to the model. The
-explicit search endpoint returns metadata only; chat separately retrieves up
-to three result pages for bounded evidence. Search is disabled by default. To enable it for the
+The backend uses DDGS as its only search discovery provider and applies query relevance, URL validation, deduplication, and bounded result limits. Search discovery is independent from webpage retrieval: Scrapling fetches pages first, and Playwright is the retrieval fallback. The explicit search endpoint returns metadata only; chat separately retrieves up to three result pages for bounded evidence. Empty DDGS results remain an empty result set; network errors and timeouts are reported as provider failures. Search is disabled by default. To enable it for the
 current PowerShell session, set the environment variable before starting
 Uvicorn:
 
@@ -70,7 +63,7 @@ Optional settings (defaults shown):
 | `TIA_WEB_SEARCH_ENABLED` | `false` | `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` |
 | `TIA_WEB_SEARCH_TIMEOUT` | `10` seconds | Integer from 1 to 120 |
 | `TIA_WEB_SEARCH_MAX_RESULTS` | `5` | Integer from 1 to 20 |
-| `TIA_WEB_SEARCH_SAFESEARCH` | `moderate` | `on`, `moderate`, `off` (mapped to Bing settings) |
+| `TIA_WEB_SEARCH_SAFESEARCH` | `moderate` | `on`, `moderate`, `off` (passed to DDGS) |
 | `TIA_WEB_SEARCH_REGION` | `us-en` | Language-region code such as `us-en` |
 | `TIA_WEB_SEARCH_MAX_PAGES` | `3` | Integer from 1 to 5 |
 | `TIA_WEB_SEARCH_PAGE_TIMEOUT` | `8` seconds | Integer from 1 to 30 |
@@ -90,12 +83,10 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/search `
 
 The response contains `success`, the validated query, normalized result
 objects (`title`, `url`, `snippet`, and optional `published`), and
-`result_count`. If both providers complete without relevant valid results, the
-endpoint returns an empty list. Disabled search returns HTTP 503; invalid
+`result_count`. If DDGS completes without relevant valid results, the endpoint returns an empty list. Disabled search returns HTTP 503; invalid
 input returns HTTP 422; exhausted request timeouts return HTTP 504; provider
-failures return a sanitized HTTP 502. Bing redirect links are unwrapped, and
-only validated public HTTP(S) result URLs are returned. Local, private,
-reserved, malformed, duplicate, and Bing navigation links are rejected.
+failures return a sanitized HTTP 502. Only validated public HTTP(S) result URLs are returned. Local, private,
+reserved, malformed, and duplicate URLs are rejected.
 Search snippets and extracted webpage text are untrusted external text. Page
 requests are made only for validated provider results. Each redirect is checked
 again; DNS answers must be globally routable and are pinned to the validated IP
@@ -106,11 +97,7 @@ Local, private, reserved, link-local, unsupported-scheme, and nonstandard-port
 destinations are blocked. Page bytes, extracted characters, pages per query,
 concurrency, redirects, and total retrieval time are bounded.
 
-The Scrapling request uses one attempt and a bounded timeout. One shared
-Playwright browser is started and closed with the FastAPI application
-lifespan; each fallback search gets an isolated browser context. Concurrent
-searches are bounded to four at a time. Search-provider failures do not
-expose internal exception details.
+The Scrapling request uses one attempt and a bounded timeout. The webpage retrieval Playwright browser is isolated from search discovery and started and closed with the FastAPI application lifespan. Each retrieved page gets an isolated browser context. Search requests are serialized and provider failures do not expose internal exception details.
 
 ## Search-augmented chat
 
@@ -136,11 +123,11 @@ starts after `start`; periodic SSE comment heartbeats keep the frontend's
 inactivity timer alive and are ignored by its parser. If search is disabled,
 times out, fails, or yields no usable results, FastAPI emits a clear `error`
 event and does not ask Qwen to answer a current-information question from stale
-training knowledge. Ordinary local questions do not call Bing and still
+training knowledge. Ordinary local questions do not call DDGS and still
 work when the provider is unavailable. `POST /api/v1/chat/test` remains
 unchanged.
 
-Live Bing search returned three pages, and Scrapling extracted readable text from all three. The Playwright page fallback was separately forced against Python.org through the safe shared proxy and extracted 1,395 characters. Provider availability depends on Bing, source sites, and network access.
+DDGS live reliability has not yet been re-verified. Scrapling and Playwright remain webpage retrieval methods; availability depends on DDGS, source sites, and network access.
 
 ## SQLite conversation foundation (Phase 5, Milestone 1)
 
@@ -175,6 +162,34 @@ context is passed to Ollama. Assistant message persistence and successful turn
 completion commit in one transaction. Failed and cancelled streams remain
 incomplete. Existing version 1 messages are retained without guessed turn
 records.
+
+Version 3 introduced a generic `application_settings` table. Version 4 adds
+`provider_preferences`, a dedicated singleton row for validated, non-secret
+provider preferences. During migration, any earlier provider settings row is
+copied into the new table in the same migration transaction. Existing
+conversation and memory tables are unchanged. A fresh database receives safe
+provider defaults on backend startup: Ollama with `qwen3:4b`, DDGS as the only discovery provider,
+and Scrapling before Playwright for webpage retrieval. Runtime availability is never persisted as a
+preference.
+
+## Provider settings API (Phase 5, Milestone 3.2)
+
+These backend-owned endpoints are protected by the same loopback, exact-origin,
+and bearer-token middleware as other API routes:
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/v1/settings/providers` | Read enabled states, selected model, provider order, supported IDs, and safe runtime states |
+| `PUT /api/v1/settings/providers` | Validate and atomically persist provider preferences |
+| `GET /api/v1/settings/models` | List installed models from the configured local Ollama `/api/tags` endpoint |
+
+The previous `/api/v1/providers/settings` route remains as a hidden compatibility
+alias. The API accepts model names and provider preferences only; it does not
+accept endpoint URLs, credentials, commands, or executable paths. Search discovery is fixed to DDGS. Scrapling and Playwright settings control webpage retrieval only. Database writes
+are transactional; a failed save is not published to new requests, while
+requests already in flight keep their immutable provider snapshot. Ollama being
+the sole registered model provider means it cannot be disabled or selected
+away. Model-list failures return a sanitized 503 response.
 
 Foreign keys are enabled on each connection, conversation deletion cascades to
 messages, the database uses WAL mode, and connections use a five-second busy
@@ -235,8 +250,7 @@ memory bound, not an exact tokenizer count.
 
 Search intent and the SSE `start`/`delta`/`done`/`error` protocol remain in
 place, including heartbeat comments and answer-only `message.content` handling.
-Web search remains opt-in. Bing via Scrapling is primary, Playwright is its
-browser fallback, and DDGS is tried only when Bing has no relevant results.
+Web search remains opt-in and DDGS is its only discovery provider. Scrapling is primary for webpage retrieval, with Playwright as the retrieval fallback.
 
 Stop the server with `Ctrl+C` in the window running Uvicorn. To leave the
 virtual environment afterward, run `deactivate`.

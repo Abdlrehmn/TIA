@@ -50,7 +50,7 @@ class ConversationStorageTests(unittest.TestCase):
     def test_initialization_is_idempotent_and_enables_database_pragmas(self):
         initialize_database()
         with connect_database() as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
             names = {

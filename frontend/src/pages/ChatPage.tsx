@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Sidebar } from "../components/layout/Sidebar";
 import { ConversationArea } from "../components/chat/ConversationArea";
 import { ChatInput } from "../components/chat/ChatInput";
@@ -62,6 +62,20 @@ export function ChatPage() {
   const [waitingAssistantMessageId, setWaitingAssistantMessageId] = useState<string | null>(null);
   const requestInProgress = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+  }, []);
+
+  function handleSelectChat(id: string): void {
+    if (id !== activeId) setWaitingAssistantMessageId(null);
+    selectChat(id);
+  }
+
+  function handleNewChat(): void {
+    setWaitingAssistantMessageId(null);
+    newChat();
+  }
 
   function handleSend(text: string): void {
     if (requestInProgress.current) return;
@@ -167,8 +181,8 @@ export function ChatPage() {
         conversations={conversations}
         isLoadingHistory={isSynchronizing}
         activeId={activeId}
-        onNewChat={newChat}
-        onSelectChat={selectChat}
+        onNewChat={handleNewChat}
+        onSelectChat={handleSelectChat}
         onOpenSettings={() => setSettingsOpen(true)}
       />
       <main className="flex min-w-0 flex-1 flex-col bg-abyss">

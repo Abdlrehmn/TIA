@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Mic, SendHorizontal, Square } from "lucide-react";
+import { IconButton } from "../ui/IconButton";
+import { Textarea } from "../ui/Textarea";
 
 interface ChatInputProps {
   onSend: (text: string) => void;
@@ -34,7 +36,7 @@ export function ChatInput({ onSend, onStop, isSending }: ChatInputProps) {
   return (
     <form onSubmit={submit} className="border-t border-hairline px-6 py-4">
       <div className="mx-auto flex w-full max-w-3xl items-end gap-2">
-        <textarea
+        <Textarea
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={handleKeyDown}
@@ -42,27 +44,26 @@ export function ChatInput({ onSend, onStop, isSending }: ChatInputProps) {
           rows={1}
           placeholder="Message TIA… (English or Roman Urdu)"
           aria-label="Message input"
-          className="max-h-40 flex-1 resize-none rounded-xl border border-hairline bg-surface px-4 py-3 text-sm text-ink focus:border-accent/50 focus:outline-none placeholder:text-faint"
+          className="max-h-40 flex-1 resize-none rounded-xl px-4 py-3"
         />
         {isSending ? (
-          <button
-            type="button"
+          <IconButton
             onClick={onStop}
-            aria-label="Stop generation"
+            label="Stop generation"
             title="Stop generation"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/40 bg-accent/15 text-accent transition-colors hover:bg-accent/25"
-          >
-            <Square size={16} fill="currentColor" />
-          </button>
+            variant="accent"
+            className="rounded-xl"
+            icon={<Square size={16} fill="currentColor" />}
+          />
         ) : (
-          <button
+          <IconButton
             type="submit"
             disabled={!canSend}
-            aria-label="Send message"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/40 bg-accent/15 text-accent transition-colors hover:bg-accent/25 disabled:cursor-not-allowed disabled:border-hairline disabled:bg-raised/50 disabled:text-faint"
-          >
-            <SendHorizontal size={18} />
-          </button>
+            label="Send message"
+            variant="accent"
+            className="rounded-xl"
+            icon={<SendHorizontal size={18} />}
+          />
         )}
         <button
           type="button"
@@ -75,7 +76,7 @@ export function ChatInput({ onSend, onStop, isSending }: ChatInputProps) {
         </button>
       </div>
       {isSending && (
-        <p role="status" className="mx-auto mt-2 w-full max-w-3xl text-[11px] text-accent">
+        <p role="status" className="mx-auto mt-2 w-full max-w-3xl text-[11px] text-accent-text">
           Generating response...
         </p>
       )}

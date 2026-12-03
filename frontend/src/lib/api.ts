@@ -172,34 +172,47 @@ export interface ProviderSettingsResponse {
     model: string;
     endpoint: string;
   };
-  bing: {
-    provider_id: "bing";
-    display_name: "Bing";
-    role: "search";
-    enabled: boolean;
-    scrapling_enabled: boolean;
-    browser_fallback_enabled: boolean;
-  };
   ddgs: { provider_id: "ddgs"; display_name: string; role: "search"; enabled: boolean };
   scrapling: { provider_id: "scrapling"; display_name: string; role: "retrieval"; enabled: boolean };
   playwright: { provider_id: "playwright"; display_name: string; role: "retrieval"; enabled: boolean };
-  search: { primary_id: "bing" | "ddgs"; fallback_ids: Array<"bing" | "ddgs"> };
+  model: { primary_id: "ollama"; fallback_ids: [] };
+  search: { primary_id: "ddgs"; fallback_ids: [] };
   retrieval: {
     primary_id: "scrapling" | "playwright";
     fallback_ids: Array<"scrapling" | "playwright">;
   };
+  supported_provider_ids: {
+    model: string[];
+    search: string[];
+    retrieval: string[];
+  };
+  runtime_status: Record<string, ProviderAvailabilityState>;
 }
+
+export type ProviderAvailabilityState = "unknown" | "available" | "degraded" | "unavailable";
 
 export interface ProviderSettingsUpdate {
   ollama_enabled: boolean;
-  bing_enabled: boolean;
-  bing_scrapling_enabled: boolean;
-  bing_browser_fallback_enabled: boolean;
+  ollama_model: string;
   ddgs_enabled: boolean;
   scrapling_enabled: boolean;
   playwright_enabled: boolean;
-  search_order: Array<"bing" | "ddgs">;
+  search_order: ["ddgs"];
   retrieval_order: Array<"scrapling" | "playwright">;
+}
+
+export interface OllamaModelsResponse {
+  models: Array<{ name: string }>;
+}
+
+function isOllamaModelsResponse(value: unknown): value is OllamaModelsResponse {
+  if (typeof value !== "object" || value === null) return false;
+  const models = (value as Record<string, unknown>).models;
+  return Array.isArray(models) && models.every((model) =>
+    typeof model === "object" && model !== null &&
+    typeof (model as Record<string, unknown>).name === "string" &&
+    (model as Record<string, unknown>).name !== "",
+  );
 }
 
 function isProviderSettingsResponse(value: unknown): value is ProviderSettingsResponse {
@@ -223,24 +236,69 @@ function isProviderSettingsResponse(value: unknown): value is ProviderSettingsRe
       order.fallback_ids[0] !== order.primary_id;
   };
 
+  const isSelection = (item: unknown, ids: readonly string[]): boolean => {
+    if (typeof item !== "object" || item === null) return false;
+    const selection = item as Record<string, unknown>;
+    return selection.primary_id === ids[0] && Array.isArray(selection.fallback_ids) && selection.fallback_ids.length === 0;
+  };
+
+  const isSupportedIds = (item: unknown, key: "model" | "search" | "retrieval", expected: readonly string[]): boolean => {
+    if (typeof item !== "object" || item === null) return false;
+    const ids = (item as Record<string, unknown>)[key];
+    return Array.isArray(ids) && ids.length === expected.length &&
+      ids.every((id, index) => id === expected[index]);
+  };
+
+  const supported = response.supported_provider_ids;
+  const runtime = response.runtime_status;
+  const isRuntimeStatus = (value: unknown): boolean =>
+    value === "unknown" || value === "available" || value === "degraded" || value === "unavailable";
+
   return (
     isProvider(response.ollama, "ollama", "Ollama", "model") &&
     typeof response.ollama.model === "string" && typeof response.ollama.endpoint === "string" &&
-    isProvider(response.bing, "bing", "Bing", "search") &&
-    typeof response.bing.scrapling_enabled === "boolean" &&
-    typeof response.bing.browser_fallback_enabled === "boolean" &&
     isProvider(response.ddgs, "ddgs", "DDGS", "search") &&
     isProvider(response.scrapling, "scrapling", "Scrapling", "retrieval") &&
     isProvider(response.playwright, "playwright", "Playwright", "retrieval") &&
-    isOrder(response.search, ["bing", "ddgs"]) &&
-    isOrder(response.retrieval, ["scrapling", "playwright"])
+    isSelection(response.search, ["ddgs"]) &&
+    isOrder(response.retrieval, ["scrapling", "playwright"]) &&
+    isSelection(response.model, ["ollama"]) &&
+    typeof supported === "object" && supported !== null &&
+    isSupportedIds(supported, "model", ["ollama"]) &&
+    isSupportedIds(supported, "search", ["ddgs"]) &&
+    isSupportedIds(supported, "retrieval", ["scrapling", "playwright"]) &&
+    typeof runtime === "object" && runtime !== null &&
+    ["ollama", "ddgs", "scrapling", "playwright"].every((id) =>
+      isRuntimeStatus((runtime as Record<string, unknown>)[id]),
+    )
   );
 }
 
 export async function getProviderSettings(options?: RequestOptions): Promise<ProviderSettingsResponse> {
-  const response = await requestJson("api/v1/providers/settings", options);
+  const response = await requestJson("api/v1/settings/providers", options);
   if (!isProviderSettingsResponse(response)) {
     throw new ApiError("invalid_response", "Backend returned invalid provider settings.");
+  }
+  return response;
+}
+
+export async function getOllamaModels(options?: RequestOptions): Promise<OllamaModelsResponse> {
+  const response = await requestJson("api/v1/settings/models", options);
+  if (!isOllamaModelsResponse(response)) {
+    throw new ApiError("invalid_response", "Backend returned an invalid Ollama model list.");
+  }
+  return response;
+}
+
+export async function checkProviderStatuses(options?: RequestOptions): Promise<ProviderSettingsResponse> {
+  const response = await requestJson("api/v1/settings/providers/check", {
+    ...options,
+    method: "POST",
+    body: {},
+    timeoutMs: options?.timeoutMs ?? 30_000,
+  });
+  if (!isProviderSettingsResponse(response)) {
+    throw new ApiError("invalid_response", "Backend returned invalid provider availability.");
   }
   return response;
 }
@@ -249,7 +307,7 @@ export async function updateProviderSettings(
   settings: ProviderSettingsUpdate,
   options?: RequestOptions,
 ): Promise<ProviderSettingsResponse> {
-  const response = await requestJson("api/v1/providers/settings", {
+  const response = await requestJson("api/v1/settings/providers", {
     ...options,
     method: "PUT",
     body: settings,

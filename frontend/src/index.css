@@ -1,19 +1,184 @@
 @import "tailwindcss";
 
-/* Design tokens — carried over from the original TIA identity:
-   dark navy surfaces with a single cyan accent. */
-@theme {
-  --font-sans: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+/*
+ * TIA design system
+ *
+ * Components use semantic Tailwind colors. Runtime appearance changes only
+ * these root variables; no component needs a color-specific class rewrite.
+ */
+:root {
+  color-scheme: dark;
 
-  --color-deep: #07101e; /* sidebar / deepest layer */
-  --color-abyss: #0a1526; /* app background */
-  --color-surface: #0e1d33; /* cards, bubbles, inputs */
-  --color-raised: #132643; /* hover states, chips */
-  --color-hairline: #1d3252; /* borders */
-  --color-ink: #e8f1fb; /* primary text */
-  --color-muted: #8aa5c6; /* secondary text */
-  --color-faint: #5a7099; /* tertiary text, disabled */
-  --color-accent: #22d3ee; /* cyan accent */
+  /* Color: dark navy surfaces, quiet borders, and the original cyan identity. */
+  --tia-bg: #071426;
+  --tia-sidebar: #0b192b;
+  --tia-surface: #10243a;
+  --tia-surface-raised: #152b45;
+  --tia-border: #233a57;
+  --tia-text: #e5edf7;
+  --tia-text-secondary: #9aafc7;
+  --tia-text-muted: #71849b;
+
+  --tia-accent: #36d9f5;
+  --tia-accent-hover: #5fe1f8;
+  --tia-accent-active: #25c4df;
+  --tia-accent-muted: rgb(54 217 245 / 14%);
+  --tia-accent-glow: rgb(54 217 245 / 20%);
+  --tia-accent-text: #36d9f5;
+  --tia-on-accent: #06202b;
+  --tia-focus-ring: #36d9f5;
+
+  --tia-success: #58d6a0;
+  --tia-warning: #f2c05f;
+  --tia-error: #ff7b86;
+  --tia-info: #78baff;
+
+  /* Typography. Tailwind text utilities map to these values below. */
+  --tia-font-sans: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --tia-font-mono: "Cascadia Code", Consolas, ui-monospace, monospace;
+  --tia-font-size-xs: 0.75rem;
+  --tia-font-size-sm: 0.875rem;
+  --tia-font-size-base: 1rem;
+  --tia-font-size-lg: 1.125rem;
+  --tia-font-size-xl: 1.25rem;
+  --tia-font-size-2xl: 1.5rem;
+  --tia-font-size-3xl: 1.875rem;
+  --tia-line-height-xs: 1rem;
+  --tia-line-height-sm: 1.25rem;
+  --tia-line-height-base: 1.5rem;
+  --tia-line-height-lg: 1.75rem;
+  --tia-line-height-xl: 1.75rem;
+  --tia-line-height-2xl: 2rem;
+  --tia-line-height-3xl: 2.25rem;
+
+  /* Spacing uses Tailwind's 4px base unit. */
+  --tia-space-unit: 0.25rem;
+  --tia-space-1: 0.25rem;
+  --tia-space-2: 0.5rem;
+  --tia-space-3: 0.75rem;
+  --tia-space-4: 1rem;
+  --tia-space-5: 1.25rem;
+  --tia-space-6: 1.5rem;
+  --tia-space-8: 2rem;
+  --tia-space-10: 2.5rem;
+
+  /* Shape, elevation, and motion. */
+  --tia-radius-sm: 0.375rem;
+  --tia-radius-md: 0.625rem;
+  --tia-radius-lg: 0.875rem;
+  --tia-radius-xl: 1rem;
+  --tia-radius-2xl: 1.25rem;
+  --tia-radius-pill: 9999px;
+  --tia-shadow-surface: 0 4px 16px rgb(0 0 0 / 14%);
+  --tia-shadow-dialog: 0 24px 64px rgb(0 0 0 / 34%);
+  --tia-shadow-focus: 0 0 0 3px rgb(54 217 245 / 20%);
+  --tia-duration-fast: 120ms;
+  --tia-duration-normal: 180ms;
+  --tia-duration-slow: 260ms;
+  --tia-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Tailwind utilities are aliases to semantic tokens, not literal palette values. */
+@theme inline {
+  --font-sans: var(--tia-font-sans);
+  --font-mono: var(--tia-font-mono);
+  --spacing: var(--tia-space-unit);
+
+  --text-xs: var(--tia-font-size-xs);
+  --text-xs--line-height: var(--tia-line-height-xs);
+  --text-sm: var(--tia-font-size-sm);
+  --text-sm--line-height: var(--tia-line-height-sm);
+  --text-base: var(--tia-font-size-base);
+  --text-base--line-height: var(--tia-line-height-base);
+  --text-lg: var(--tia-font-size-lg);
+  --text-lg--line-height: var(--tia-line-height-lg);
+  --text-xl: var(--tia-font-size-xl);
+  --text-xl--line-height: var(--tia-line-height-xl);
+  --text-2xl: var(--tia-font-size-2xl);
+  --text-2xl--line-height: var(--tia-line-height-2xl);
+  --text-3xl: var(--tia-font-size-3xl);
+  --text-3xl--line-height: var(--tia-line-height-3xl);
+
+  --color-deep: var(--tia-sidebar);
+  --color-abyss: var(--tia-bg);
+  --color-surface: var(--tia-surface);
+  --color-raised: var(--tia-surface-raised);
+  --color-hairline: var(--tia-border);
+  --color-ink: var(--tia-text);
+  --color-muted: var(--tia-text-secondary);
+  --color-faint: var(--tia-text-muted);
+  --color-accent: var(--tia-accent);
+  --color-accent-hover: var(--tia-accent-hover);
+  --color-accent-active: var(--tia-accent-active);
+  --color-accent-muted: var(--tia-accent-muted);
+  --color-accent-glow: var(--tia-accent-glow);
+  --color-accent-text: var(--tia-accent-text);
+  --color-on-accent: var(--tia-on-accent);
+  --color-focus-ring: var(--tia-focus-ring);
+  --color-success: var(--tia-success);
+  --color-warning: var(--tia-warning);
+  --color-error: var(--tia-error);
+  --color-info: var(--tia-info);
+
+  --radius-sm: var(--tia-radius-sm);
+  --radius-md: var(--tia-radius-md);
+  --radius-lg: var(--tia-radius-lg);
+  --radius-xl: var(--tia-radius-xl);
+  --radius-2xl: var(--tia-radius-2xl);
+  --radius-full: var(--tia-radius-pill);
+
+  --shadow-surface: var(--tia-shadow-surface);
+  --shadow-dialog: var(--tia-shadow-dialog);
+  --shadow-focus: var(--tia-shadow-focus);
+  --duration-fast: var(--tia-duration-fast);
+  --duration-normal: var(--tia-duration-normal);
+  --duration-slow: var(--tia-duration-slow);
+  --ease-standard: var(--tia-ease-standard);
+}
+
+/* Light and system modes are ready for later settings integration. Dark stays default. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --tia-bg: #f7f9fc;
+  --tia-sidebar: #edf2f8;
+  --tia-surface: #ffffff;
+  --tia-surface-raised: #eaf0f7;
+  --tia-border: #d3deea;
+  --tia-text: #15253a;
+  --tia-text-secondary: #455c77;
+  --tia-text-muted: #687e97;
+  --tia-accent-text: #087f96;
+  --tia-focus-ring: #087f96;
+  --tia-success: #18764e;
+  --tia-warning: #8a5b00;
+  --tia-error: #b42332;
+  --tia-info: #1659a8;
+  --tia-shadow-surface: 0 4px 16px rgb(27 48 74 / 8%);
+  --tia-shadow-dialog: 0 24px 64px rgb(27 48 74 / 18%);
+  --tia-shadow-focus: 0 0 0 3px rgb(8 127 150 / 18%);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --tia-bg: #f7f9fc;
+    --tia-sidebar: #edf2f8;
+    --tia-surface: #ffffff;
+    --tia-surface-raised: #eaf0f7;
+    --tia-border: #d3deea;
+    --tia-text: #15253a;
+    --tia-text-secondary: #455c77;
+    --tia-text-muted: #687e97;
+    --tia-accent-text: #087f96;
+    --tia-focus-ring: #087f96;
+    --tia-success: #18764e;
+    --tia-warning: #8a5b00;
+    --tia-error: #b42332;
+    --tia-info: #1659a8;
+    --tia-shadow-surface: 0 4px 16px rgb(27 48 74 / 8%);
+    --tia-shadow-dialog: 0 24px 64px rgb(27 48 74 / 18%);
+    --tia-shadow-focus: 0 0 0 3px rgb(8 127 150 / 18%);
+  }
 }
 
 html,
@@ -23,13 +188,21 @@ body,
 }
 
 body {
-  background-color: var(--color-abyss);
-  color: var(--color-ink);
-  font-family: var(--font-sans);
+  background-color: var(--tia-bg);
+  color: var(--tia-text);
+  font-family: var(--tia-font-sans);
+  transition:
+    background-color var(--tia-duration-normal) var(--tia-ease-standard),
+    color var(--tia-duration-normal) var(--tia-ease-standard);
+}
+
+:where(button, input, textarea, select, [role="button"], [role="switch"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--tia-focus-ring);
+  outline-offset: 2px;
 }
 
 ::selection {
-  background: rgba(34, 211, 238, 0.35);
+  background: var(--tia-accent-muted);
 }
 
 @keyframes tia-message-enter {
@@ -50,10 +223,11 @@ body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
   }
 }
 
-/* Subtle dark scrollbars that match the theme. */
+/* Subtle scrollbars follow the active surface theme. */
 ::-webkit-scrollbar {
   width: 10px;
 }
@@ -63,11 +237,11 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--color-hairline);
-  border-radius: 8px;
-  border: 2px solid var(--color-abyss);
+  background: var(--tia-border);
+  border-radius: var(--tia-radius-pill);
+  border: 2px solid var(--tia-bg);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-muted);
+  background: var(--tia-text-secondary);
 }

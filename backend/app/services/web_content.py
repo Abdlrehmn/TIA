@@ -1,4 +1,4 @@
-"""Bounded webpage retrieval for validated results returned by Bing search."""
+"""Bounded webpage retrieval for validated DDGS search results."""
 
 import asyncio
 import ipaddress
@@ -13,6 +13,7 @@ from curl_cffi import CurlOpt
 from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 from curl_cffi.requests import AsyncSession
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import async_playwright
 from scrapling.engines.static import AsyncFetcherClient
 from scrapling.parser import Selector
 
@@ -23,7 +24,7 @@ from app.core.config import (
     WEB_SEARCH_PAGE_TIMEOUT_SECONDS,
     WEB_SEARCH_TOTAL_CONTENT_TIMEOUT_SECONDS,
 )
-from app.services.network_safety import normalize_public_hostname, public_browser_route, resolve_public_addresses, valid_http_url
+from app.services.network_safety import PublicOnlyHTTPProxy, normalize_public_hostname, public_browser_route, resolve_public_addresses, valid_http_url
 from app.services.provider_registry import (
     PlaywrightProviderConfig,
     ProviderRequestSnapshot,
@@ -32,7 +33,7 @@ from app.services.provider_registry import (
     provider_configuration_store,
     provider_registry,
 )
-from app.services.web_search import WebSearchResult, search_provider, _canonical_url
+from app.services.web_search import WebSearchResult, _canonical_url
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,24 @@ class PageFetchError(Exception):
 
 class PageTooLargeError(PageFetchError):
     """Raised when a response exceeds the configured byte limit."""
+
+
+def _is_block_page(title: str, text: str) -> bool:
+    title = title.lower()
+    text = text.lower()
+    return any(marker in title for marker in ("captcha", "robot check", "access denied", "security check")) or any(
+        marker in text
+        for marker in (
+            "verify you are human",
+            "unusual traffic",
+            "checking your browser",
+            "complete the security check",
+            "request has been blocked",
+            "consent_required",
+            "before you continue",
+        )
+    )
+
 
 
 def _content_url(value: object) -> str | None:
@@ -159,28 +178,54 @@ def _needs_browser_fallback(text: str) -> bool:
     )
 
 
-def _is_block_page(title: str, text: str) -> bool:
-    title = title.lower()
-    text = text.lower()
-    return any(marker in title for marker in ("captcha", "robot check", "access denied", "security check")) or any(
-        marker in text
-        for marker in (
-            "verify you are human",
-            "unusual traffic",
-            "checking your browser",
-            "complete the security check",
-            "request has been blocked",
-            "consent_required",
-            "before you continue",
-        )
-    )
-
-
 class WebContentRetriever:
-    """Fetch a few search result pages using pinned Scrapling requests first."""
+    """Fetch bounded webpage content with Scrapling then Playwright fallback."""
 
-    def __init__(self, max_concurrent: int = 4) -> None:
-        self._semaphore = asyncio.Semaphore(max_concurrent)
+    def __init__(self) -> None:
+        self._semaphore = asyncio.Semaphore(4)
+        self._playwright: Any | None = None
+        self._browser: Any | None = None
+        self._safe_proxy = PublicOnlyHTTPProxy(max_tunnel_bytes=WEB_SEARCH_MAX_PAGE_BYTES)
+
+    async def start(self) -> None:
+        """Start the isolated webpage retrieval browser and safe proxy."""
+        if self._browser is not None:
+            return
+        try:
+            proxy_endpoint = await self._safe_proxy.start()
+            self._playwright = await async_playwright().start()
+            self._browser = await asyncio.wait_for(
+                self._playwright.chromium.launch(
+                    headless=True,
+                    proxy={
+                        "server": proxy_endpoint,
+                        "bypass": "",
+                        "username": self._safe_proxy.username,
+                        "password": self._safe_proxy.password,
+                    },
+                ),
+                timeout=WEB_SEARCH_PAGE_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning("Playwright webpage retrieval could not start (%s).", type(exc).__name__)
+            await self.close()
+
+    async def close(self) -> None:
+        browser, playwright = self._browser, self._playwright
+        self._browser = None
+        self._playwright = None
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception as exc:
+                logger.warning("Playwright webpage browser shutdown failed (%s).", type(exc).__name__)
+        if playwright is not None:
+            try:
+                await playwright.stop()
+            except Exception as exc:
+                logger.warning("Playwright webpage driver shutdown failed (%s).", type(exc).__name__)
+        await self._safe_proxy.close()
+
 
     async def enrich(
         self,
@@ -380,7 +425,7 @@ class WebContentRetriever:
         url: str,
         settings: PlaywrightProviderConfig | None = None,
     ) -> tuple[str, str]:
-        browser = search_provider._browser
+        browser = self._browser
         if browser is None:
             raise PageFetchError("The browser fallback is unavailable.")
         if settings is None:
