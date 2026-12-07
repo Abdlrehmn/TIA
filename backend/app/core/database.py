@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 from app.core.config import DATABASE_PATH
 
-DATABASE_VERSION = 5
+DATABASE_VERSION = 6
 BUSY_TIMEOUT_MS = 5_000
 
 
@@ -135,6 +135,19 @@ def _migration_5(connection: sqlite3.Connection) -> None:
 
 
 MIGRATIONS[5] = _migration_5
+
+
+def _migration_6(connection: sqlite3.Connection) -> None:
+    """Add persistent pin state without changing existing conversation data."""
+    connection.execute(
+        "ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))"
+    )
+    connection.execute(
+        "CREATE INDEX conversations_pinned_activity ON conversations(pinned DESC, updated_at DESC, id)"
+    )
+
+
+MIGRATIONS[6] = _migration_6
 
 
 @contextmanager

@@ -117,12 +117,24 @@ def save_conversation(record: dict[str, Any]) -> dict[str, Any]:
     return _run("save conversation", write)
 
 
-def list_conversations(*, include_archived: bool = False, limit: int = 200) -> list[dict[str, Any]]:
+def list_conversations(
+    *,
+    include_archived: bool = False,
+    archived_only: bool = False,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
     def read(connection: sqlite3.Connection):
         rows = connection.execute(
-            """SELECT id, title, created_at, updated_at, archived FROM conversations
-               WHERE (? = 1 OR archived = 0) ORDER BY updated_at DESC, id LIMIT ?""",
-            (int(include_archived), limit),
+            """SELECT c.id, c.title, c.created_at, c.updated_at, c.archived, c.pinned,
+                      COUNT(m.id) AS message_count
+               FROM conversations AS c
+               LEFT JOIN messages AS m ON m.conversation_id = c.id
+               WHERE ((? = 1 AND c.archived = 1)
+                   OR (? = 0 AND (? = 1 OR c.archived = 0)))
+               GROUP BY c.id
+               ORDER BY c.pinned DESC, c.updated_at DESC, c.id
+               LIMIT ?""",
+            (int(archived_only), int(archived_only), int(include_archived), limit),
         ).fetchall()
         return [_conversation_dict(row) for row in rows]
 
@@ -130,13 +142,30 @@ def list_conversations(*, include_archived: bool = False, limit: int = 200) -> l
 
 
 def _conversation_dict(row: sqlite3.Row) -> dict[str, Any]:
-    return {
+    result = {
         "id": row["id"],
         "title": row["title"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
         "archived": bool(row["archived"]),
+        "pinned": bool(row["pinned"]),
     }
+    if "message_count" in row.keys():
+        result["messageCount"] = row["message_count"]
+    return result
+
+
+def _conversation_summary(connection: sqlite3.Connection, conversation_id: str) -> dict[str, Any]:
+    row = connection.execute(
+        """SELECT c.id, c.title, c.created_at, c.updated_at, c.archived, c.pinned,
+                  COUNT(m.id) AS message_count
+           FROM conversations AS c LEFT JOIN messages AS m ON m.conversation_id = c.id
+           WHERE c.id = ? GROUP BY c.id""",
+        (conversation_id,),
+    ).fetchone()
+    if row is None:
+        raise NotFoundError("Conversation not found.")
+    return _conversation_dict(row)
 
 
 def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -158,7 +187,7 @@ def get_conversation(
     if connection is None:
         return _run("get conversation", lambda db: get_conversation(conversation_id, connection=db))
     row = connection.execute(
-        "SELECT id, title, created_at, updated_at, archived FROM conversations WHERE id = ?",
+        "SELECT id, title, created_at, updated_at, archived, pinned FROM conversations WHERE id = ?",
         (conversation_id,),
     ).fetchone()
     if row is None:
@@ -171,6 +200,96 @@ def get_conversation(
     ).fetchall()
     result["messages"] = [_message_dict(message) for message in messages]
     return result
+
+
+def set_pinned(conversation_id: str, pinned: bool) -> dict[str, Any]:
+    """Set a conversation's pin state idempotently and return its summary."""
+    validate_uuid(conversation_id)
+
+    def write(connection: sqlite3.Connection):
+        cursor = connection.execute(
+            "UPDATE conversations SET pinned = ? WHERE id = ?",
+            (int(pinned), conversation_id),
+        )
+        if cursor.rowcount == 0:
+            raise NotFoundError("Conversation not found.")
+        return _conversation_summary(connection, conversation_id)
+
+    return _run("set conversation pin", write)
+
+
+def set_archived(conversation_id: str, archived: bool) -> dict[str, Any]:
+    """Set a conversation's archive state idempotently without touching messages."""
+    validate_uuid(conversation_id)
+
+    def write(connection: sqlite3.Connection):
+        cursor = connection.execute(
+            "UPDATE conversations SET archived = ? WHERE id = ?",
+            (int(archived), conversation_id),
+        )
+        if cursor.rowcount == 0:
+            raise NotFoundError("Conversation not found.")
+        return _conversation_summary(connection, conversation_id)
+
+    return _run("set conversation archive state", write)
+
+
+def search_conversations(
+    query: str,
+    *,
+    include_archived: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Search titles and message text with escaped, parameterized LIKE patterns."""
+    normalized = query.strip()
+    if not normalized:
+        return {"items": [], "limit": limit, "offset": offset, "hasMore": False}
+
+    escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    contains_pattern = f"%{escaped}%"
+    prefix_pattern = f"{escaped}%"
+
+    def read(connection: sqlite3.Connection):
+        rows = connection.execute(
+            """SELECT c.id, c.title, c.created_at, c.updated_at, c.archived, c.pinned,
+                      COUNT(m.id) AS message_count,
+                      CASE
+                        WHEN c.title = ? COLLATE NOCASE THEN 0
+                        WHEN c.title LIKE ? ESCAPE '\\' COLLATE NOCASE THEN 1
+                        WHEN c.title LIKE ? ESCAPE '\\' COLLATE NOCASE THEN 2
+                        ELSE 3
+                      END AS relevance
+               FROM conversations AS c
+               LEFT JOIN messages AS m ON m.conversation_id = c.id
+               WHERE (? = 1 OR c.archived = 0)
+                 AND (
+                   c.title LIKE ? ESCAPE '\\' COLLATE NOCASE
+                   OR EXISTS (
+                     SELECT 1 FROM messages AS match_message
+                     WHERE match_message.conversation_id = c.id
+                       AND match_message.content LIKE ? ESCAPE '\\' COLLATE NOCASE
+                   )
+                 )
+               GROUP BY c.id
+               ORDER BY relevance, c.pinned DESC, c.updated_at DESC, c.id
+               LIMIT ? OFFSET ?""",
+            (
+                normalized,
+                prefix_pattern,
+                contains_pattern,
+                int(include_archived),
+                contains_pattern,
+                contains_pattern,
+                limit + 1,
+                offset,
+            ),
+        ).fetchall()
+        has_more = len(rows) > limit
+        items = [_conversation_dict(row) for row in rows[:limit]]
+        return {"items": items, "limit": limit, "offset": offset, "hasMore": has_more}
+
+    return _run("search conversations", read)
 
 
 def get_recent_messages(conversation_id: str, limit: int) -> list[dict[str, Any]]:

@@ -1,0 +1,5 @@
+# Optional prototype-only packages. Install into a separate venv first.
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+sherpa-onnx==2.0.2
+soundfile==0.14.0

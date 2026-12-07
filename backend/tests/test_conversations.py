@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -50,7 +51,7 @@ class ConversationStorageTests(unittest.TestCase):
     def test_initialization_is_idempotent_and_enables_database_pragmas(self):
         initialize_database()
         with connect_database() as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
             names = {
@@ -185,6 +186,117 @@ class ConversationStorageTests(unittest.TestCase):
         self.assertEqual(main.remove_conversation(record["id"]).status_code, 204)
         with self.assertRaises(HTTPException) as error:
             main.get_conversation_endpoint(record["id"])
+        self.assertEqual(error.exception.status_code, 404)
+
+    def test_lightweight_listing_includes_counts_pin_archive_and_stable_order(self):
+        older_pinned = self.conversation(messages=[self.message("user", "one", 70)])
+        newer_pinned = self.conversation(messages=[self.message("user", "one", 90), self.message("assistant", "two", 91)])
+        recent = self.conversation(messages=[self.message("user", "one", 100)])
+        archived = self.conversation(messages=[self.message("user", "archive", 110)])
+        for record in (older_pinned, newer_pinned, recent, archived):
+            store.import_conversations([record])
+        store.set_pinned(older_pinned["id"], True)
+        store.set_pinned(newer_pinned["id"], True)
+        store.set_archived(archived["id"], True)
+
+        statements = []
+        original_connect = store.connect_database
+
+        @contextmanager
+        def traced_connection(*args, **kwargs):
+            with original_connect(*args, **kwargs) as connection:
+                connection.set_trace_callback(statements.append)
+                yield connection
+
+        with patch.object(store, "connect_database", traced_connection):
+            normal = store.list_conversations(limit=20)
+            only_archived = store.list_conversations(archived_only=True, limit=20)
+
+        self.assertEqual([item["id"] for item in normal], [newer_pinned["id"], older_pinned["id"], recent["id"]])
+        self.assertTrue(normal[0]["pinned"])
+        self.assertEqual(normal[0]["messageCount"], 2)
+        self.assertFalse(normal[0]["archived"])
+        self.assertNotIn("messages", normal[0])
+        self.assertEqual([item["id"] for item in only_archived], [archived["id"]])
+        selects = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]
+        self.assertEqual(len(selects), 2, "one joined summary query per list call; no per-conversation reads")
+
+    def test_pin_and_archive_are_idempotent_persistent_and_preserve_messages(self):
+        message = self.message("user", "retained", 100)
+        conversation = self.conversation(messages=[message])
+        store.import_conversations([conversation])
+
+        self.assertTrue(store.set_pinned(conversation["id"], True)["pinned"])
+        self.assertTrue(store.set_pinned(conversation["id"], True)["pinned"])
+        self.assertFalse(store.set_pinned(conversation["id"], False)["pinned"])
+        self.assertTrue(store.set_pinned(conversation["id"], True)["pinned"])
+        self.assertTrue(store.set_archived(conversation["id"], True)["archived"])
+        self.assertTrue(store.set_archived(conversation["id"], True)["archived"])
+        self.assertFalse(store.set_archived(conversation["id"], False)["archived"])
+        self.assertFalse(store.set_archived(conversation["id"], False)["archived"])
+
+        initialize_database(self.database_path)
+        reopened = store.get_conversation(conversation["id"])
+        self.assertTrue(reopened["pinned"])
+        self.assertFalse(reopened["archived"])
+        self.assertEqual(reopened["messages"][0]["content"], "retained")
+
+    def test_pin_and_archive_nonexistent_conversations_return_not_found(self):
+        missing_id = str(uuid4())
+        with self.assertRaises(store.NotFoundError):
+            store.set_pinned(missing_id, True)
+        with self.assertRaises(store.NotFoundError):
+            store.set_archived(missing_id, True)
+
+    def test_search_matches_titles_and_message_content_with_bounded_pagination(self):
+        title_match = self.conversation(messages=[self.message("user", "unrelated", 100)])
+        content_match = self.conversation(messages=[self.message("user", "Needle appears here", 200)])
+        archived_match = self.conversation(messages=[self.message("user", "needle archived", 300)])
+        title_match["title"] = "Needle title"
+        for record in (title_match, content_match, archived_match):
+            store.import_conversations([record])
+        store.set_archived(archived_match["id"], True)
+
+        results = store.search_conversations("needle", limit=1, offset=0)
+        self.assertEqual(results["items"][0]["id"], title_match["id"])
+        self.assertTrue(results["hasMore"])
+        next_page = store.search_conversations("NEEDLE", limit=1, offset=1)
+        self.assertEqual(next_page["items"][0]["id"], content_match["id"])
+        self.assertFalse(next_page["items"][0]["archived"])
+        archived_results = store.search_conversations("needle", include_archived=True, limit=10)
+        self.assertIn(archived_match["id"], [item["id"] for item in archived_results["items"]])
+
+    def test_search_empty_whitespace_no_match_and_like_wildcards(self):
+        percent = self.conversation(messages=[self.message("user", "100% certain", 100)])
+        underscore = self.conversation(messages=[self.message("user", "one_two", 101)])
+        wildcard_only = self.conversation(messages=[self.message("user", "ordinary text", 102)])
+        for record in (percent, underscore, wildcard_only):
+            store.import_conversations([record])
+
+        for query in ("", "  \t "):
+            self.assertEqual(store.search_conversations(query)["items"], [])
+        self.assertEqual(store.search_conversations("no such phrase")["items"], [])
+        self.assertEqual([item["id"] for item in store.search_conversations("%") ["items"]], [percent["id"]])
+        self.assertEqual([item["id"] for item in store.search_conversations("_") ["items"]], [underscore["id"]])
+        self.assertEqual(store.search_conversations("%", limit=1, offset=1)["items"], [])
+
+    def test_management_api_operations_validate_ids_and_return_canonical_summaries(self):
+        conversation = self.conversation(messages=[self.message("user", "body", 80)])
+        store.import_conversations([conversation])
+        pinned = main.put_conversation_pin(
+            conversation["id"], main.ConversationPinInput.model_validate({"pinned": True})
+        )
+        archived = main.archive_conversation(conversation["id"])
+        self.assertTrue(pinned["pinned"])
+        self.assertTrue(archived["archived"])
+        self.assertEqual(archived["messageCount"], 1)
+        self.assertEqual(main.get_conversations(limit=200), [])
+        self.assertEqual(main.get_conversations(archived_only=True, limit=200)[0]["id"], conversation["id"])
+        self.assertEqual(main.restore_conversation(conversation["id"])["archived"], False)
+        search = main.search_conversation_endpoint(q="body", limit=10, offset=0)
+        self.assertEqual(search["items"][0]["id"], conversation["id"])
+        with self.assertRaises(HTTPException) as error:
+            main.archive_conversation(str(uuid4()))
         self.assertEqual(error.exception.status_code, 404)
 
 

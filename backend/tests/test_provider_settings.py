@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from app.core import database
 from app.core.database import initialize_database
 from app.services.provider_registry import (
     ProviderConfigurationStore,
@@ -77,17 +78,20 @@ class ProviderSettingsTests(unittest.TestCase):
             "search_order": ["bing", "ddgs"],
             "retrieval_order": ["playwright", "scrapling"],
         }
-        with closing(sqlite3.connect(self.path)) as connection, connection:
+        legacy_path = self.path.with_name("legacy-v4.sqlite3")
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
+            for version in range(1, 5):
+                database.MIGRATIONS[version](connection)
+                connection.execute(f"PRAGMA user_version={version}")
             connection.execute("INSERT INTO provider_preferences(id,value,updated_at) VALUES(1,?,1)", (json.dumps(legacy),))
-            connection.execute("PRAGMA user_version=4")
-        initialize_database(self.path)
-        with closing(sqlite3.connect(self.path)) as connection:
+        initialize_database(legacy_path)
+        with closing(sqlite3.connect(legacy_path)) as connection:
             value = json.loads(connection.execute("SELECT value FROM provider_preferences WHERE id=1").fetchone()[0])
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
         self.assertNotIn("bing_enabled", value)
         self.assertEqual(value["search_order"], ["ddgs"])
         self.assertEqual(value["retrieval_order"], ["playwright", "scrapling"])
-        restored = load_saved_provider_settings(store=self.store, path=self.path)
+        restored = load_saved_provider_settings(store=self.store, path=legacy_path)
         self.assertEqual(restored.selection("retrieval").ordered_ids, ("playwright", "scrapling"))
 
 

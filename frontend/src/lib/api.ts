@@ -1,6 +1,6 @@
 /** Typed HTTP access to the local TIA backend. */
 
-import type { Conversation } from "../types/chat";
+import type { Conversation, ConversationSummary } from "../types/chat";
 
 export interface HealthResponse {
   status: "healthy";
@@ -31,7 +31,7 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PUT";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -138,6 +138,7 @@ async function requestJson(path: string, options: RequestOptions = {}): Promise<
     if (!response.ok) {
       throw new ApiError("http", `Backend request failed with HTTP ${response.status}.`, response.status);
     }
+    if (response.status === 204) return undefined;
 
     try {
       return await response.json();
@@ -161,6 +162,129 @@ export async function getBackendHealth(options?: RequestOptions): Promise<Health
     throw new ApiError("invalid_response", "Backend returned an unexpected health response.");
   }
   return response;
+}
+
+export interface VoiceEngineStatus {
+  stt: { available: boolean; engine: string; model: string | null };
+  tts: { available: boolean; engine: string; model: string | null; languages: { en: boolean; ur: boolean } };
+  detail: string;
+}
+
+export interface VoiceTranscript {
+  text: string;
+  language: string;
+}
+
+export async function getVoiceEngineStatus(options?: RequestOptions): Promise<VoiceEngineStatus> {
+  const response = await requestJson("api/v1/voice/status", options);
+  if (typeof response !== "object" || response === null) {
+    throw new ApiError("invalid_response", "Backend returned invalid voice engine status.");
+  }
+  const value = response as Record<string, unknown>;
+  const isEngine = (engine: unknown): engine is VoiceEngineStatus["stt"] =>
+    typeof engine === "object" && engine !== null &&
+    typeof (engine as Record<string, unknown>).available === "boolean" &&
+    typeof (engine as Record<string, unknown>).engine === "string" &&
+    ((engine as Record<string, unknown>).model === null || typeof (engine as Record<string, unknown>).model === "string");
+  const tts = value.tts;
+  const ttsLanguages = typeof tts === "object" && tts !== null ? (tts as Record<string, unknown>).languages : null;
+  if (!isEngine(value.stt) || !isEngine(tts) || typeof ttsLanguages !== "object" || ttsLanguages === null ||
+    typeof (ttsLanguages as Record<string, unknown>).en !== "boolean" || typeof (ttsLanguages as Record<string, unknown>).ur !== "boolean" ||
+    typeof value.detail !== "string") {
+    throw new ApiError("invalid_response", "Backend returned invalid voice engine status.");
+  }
+  return response as VoiceEngineStatus;
+}
+
+async function requestVoiceBinary(path: string, options: {
+  body?: BodyInit;
+  contentType?: string;
+  operationId: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const controller = new AbortController();
+  let didTimeout = false;
+  const timeoutId = window.setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, options.timeoutMs ?? 120_000);
+  const abortRequest = () => controller.abort();
+  options.signal?.addEventListener("abort", abortRequest, { once: true });
+  try {
+    const token = await getApiToken();
+    const response = await fetch(new URL(path, `${API_BASE_URL}/`), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-TIA-Operation-ID": options.operationId,
+        ...(options.contentType ? { "Content-Type": options.contentType } : {}),
+      },
+      body: options.body,
+      signal: controller.signal,
+      redirect: "error",
+    });
+    if (!response.ok) {
+      throw new ApiError("http", `Voice request failed with HTTP ${response.status}.`, response.status);
+    }
+    return { bytes: await response.arrayBuffer(), contentType: response.headers.get("content-type") ?? "" };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (didTimeout) throw new ApiError("timeout", "Voice request timed out.");
+    if (controller.signal.aborted) throw new ApiError("aborted", "Voice request was cancelled.");
+    throw new ApiError("network", "Could not connect to the TIA voice prototype API.");
+  } finally {
+    window.clearTimeout(timeoutId);
+    options.signal?.removeEventListener("abort", abortRequest);
+  }
+}
+
+export async function transcribeVoiceRecording(
+  blob: Blob,
+  operationId: string,
+  signal?: AbortSignal,
+): Promise<VoiceTranscript> {
+  const { bytes, contentType } = await requestVoiceBinary("api/v1/voice/transcribe", {
+    body: blob,
+    contentType: blob.type || "application/octet-stream",
+    operationId,
+    signal,
+  });
+  if (!contentType.includes("application/json")) {
+    throw new ApiError("invalid_response", "Backend returned an invalid transcription response.");
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new ApiError("invalid_json", "Backend returned invalid transcription JSON.");
+  }
+  if (typeof value !== "object" || value === null || typeof (value as Record<string, unknown>).text !== "string" || typeof (value as Record<string, unknown>).language !== "string") {
+    throw new ApiError("invalid_response", "Backend returned invalid transcription data.");
+  }
+  return value as VoiceTranscript;
+}
+
+export async function synthesizeVoiceText(text: string, operationId: string, language: "en" | "ur", signal?: AbortSignal): Promise<Blob> {
+  const { bytes, contentType } = await requestVoiceBinary("api/v1/voice/synthesize", {
+    body: JSON.stringify({ text, language }),
+    contentType: "application/json",
+    operationId,
+    signal,
+  });
+  if (contentType.split(";", 1)[0] !== "audio/wav") {
+    throw new ApiError("invalid_response", "Backend returned an invalid generated audio response.");
+  }
+  return new Blob([bytes], { type: "audio/wav" });
+}
+
+export async function cancelVoiceOperation(operationId: string): Promise<boolean> {
+  const response = await requestJson("api/v1/voice/cancel", {
+    method: "POST",
+    body: { operation_id: operationId },
+    timeoutMs: 3_000,
+  });
+  return typeof response === "object" && response !== null && (response as Record<string, unknown>).cancelled === true;
 }
 
 export interface ProviderSettingsResponse {
@@ -357,25 +481,68 @@ export async function sendTestMessage(
   return response;
 }
 
+function isConversationSummary(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.id === "string" && item.id.length > 0 &&
+    typeof item.title === "string" && Number.isFinite(item.createdAt) &&
+    Number.isFinite(item.updatedAt) &&
+    typeof item.archived === "boolean" && typeof item.pinned === "boolean" &&
+    Number.isSafeInteger(item.messageCount) && (item.messageCount as number) >= 0;
+}
+
+function toConversationSummary(value: unknown): ConversationSummary {
+  if (typeof value !== "object" || value === null) {
+    throw new ApiError("invalid_response", "Backend returned an invalid conversation summary.");
+  }
+  const item = value as Record<string, unknown>;
+  if (typeof item.id !== "string" || !item.id || typeof item.title !== "string" ||
+    !Number.isFinite(item.createdAt)) {
+    throw new ApiError("invalid_response", "Backend returned an invalid conversation summary.");
+  }
+  // Defaults keep older summary responses readable while the backend contract evolves.
+  return {
+    id: item.id,
+    title: item.title,
+    createdAt: item.createdAt as number,
+    updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt as number : item.createdAt as number,
+    archived: typeof item.archived === "boolean" ? item.archived : false,
+    pinned: typeof item.pinned === "boolean" ? item.pinned : false,
+    messageCount: Number.isSafeInteger(item.messageCount) && (item.messageCount as number) >= 0
+      ? item.messageCount as number
+      : 0,
+  };
+}
+
 function isConversation(value: unknown): value is Conversation {
   if (typeof value !== "object" || value === null) return false;
   const item = value as Record<string, unknown>;
   return typeof item.id === "string" && typeof item.title === "string" &&
-    typeof item.createdAt === "number" && Array.isArray(item.messages) &&
+    Number.isFinite(item.createdAt) && Array.isArray(item.messages) &&
     item.messages.every((message) => typeof message === "object" && message !== null &&
       typeof (message as Record<string, unknown>).id === "string" &&
       ((message as Record<string, unknown>).role === "user" || (message as Record<string, unknown>).role === "assistant") &&
       typeof (message as Record<string, unknown>).content === "string" &&
-      typeof (message as Record<string, unknown>).createdAt === "number");
+      Number.isFinite((message as Record<string, unknown>).createdAt));
 }
 
-/** Import local data first, then replace it with SQLite's persisted records. */
-export async function synchronizeConversations(local: Conversation[]): Promise<Conversation[]> {
+export async function getConversationSummaries(options?: RequestOptions): Promise<ConversationSummary[]> {
+  const listed = await requestJson("api/v1/conversations?limit=500", options);
+  if (!Array.isArray(listed)) throw new ApiError("invalid_response", "Backend returned invalid conversations.");
+  if (!listed.every(isConversationSummary)) {
+    throw new ApiError("invalid_response", "Backend returned an invalid conversation summary.");
+  }
+  return listed.map(toConversationSummary);
+}
+
+/** Import the local cache, then fetch only lightweight SQLite history summaries. */
+export async function synchronizeConversations(local: Conversation[]): Promise<ConversationSummary[]> {
   if (local.length) {
     const importable = local.map((conversation) => ({
       id: conversation.id,
       title: conversation.title,
       createdAt: conversation.createdAt,
+      updatedAt: conversation.updatedAt,
       messages: conversation.messages
         .filter((message) => message.role !== "assistant" || (message.completed !== false && Boolean(message.content)))
         .map(({ id, role, content, createdAt }) => ({ id, role, content, createdAt })),
@@ -387,18 +554,124 @@ export async function synchronizeConversations(local: Conversation[]): Promise<C
     });
   }
 
-  const listed = await requestJson("api/v1/conversations?limit=500");
-  if (!Array.isArray(listed)) throw new ApiError("invalid_response", "Backend returned invalid conversations.");
-  const records = await Promise.all(listed.map(async (item) => {
-    if (typeof item !== "object" || item === null || typeof (item as Record<string, unknown>).id !== "string") {
-      throw new ApiError("invalid_response", "Backend returned an invalid conversation record.");
-    }
-    const id = encodeURIComponent((item as Record<string, string>).id);
-    const result = await requestJson(`api/v1/conversations/${id}`);
-    if (!isConversation(result)) throw new ApiError("invalid_response", "Backend returned an invalid conversation.");
-    return { ...result, messages: result.messages.map((message) => ({ ...message, completed: true })) };
-  }));
-  return records;
+  return getConversationSummaries();
+}
+
+export async function getArchivedConversations(options?: RequestOptions): Promise<ConversationSummary[]> {
+  const response = await requestJson("api/v1/conversations?archived_only=true&limit=500", options);
+  if (!Array.isArray(response) || !response.every(isConversationSummary)) {
+    throw new ApiError("invalid_response", "Backend returned invalid archived conversations.");
+  }
+  return response.map(toConversationSummary);
+}
+
+export async function getConversation(
+  id: string,
+  options?: RequestOptions,
+): Promise<Conversation> {
+  const response = await requestJson(`api/v1/conversations/${encodeURIComponent(id)}`, options);
+  if (!isConversation(response)) {
+    throw new ApiError("invalid_response", "Backend returned an invalid conversation.");
+  }
+  const summary = toConversationSummary(response);
+  return {
+    ...summary,
+    messages: response.messages.map((message) => ({ ...message, completed: true })),
+    messageCount: response.messages.length,
+  };
+}
+
+function summaryFromResponse(response: unknown): ConversationSummary {
+  if (typeof response !== "object" || response === null) {
+    throw new ApiError("invalid_response", "Backend returned an invalid conversation summary.");
+  }
+  const summary = toConversationSummary(response);
+  const messages = (response as Record<string, unknown>).messages;
+  return Array.isArray(messages) ? { ...summary, messageCount: messages.length } : summary;
+}
+
+export async function setConversationPinned(
+  id: string,
+  pinned: boolean,
+  options?: RequestOptions,
+): Promise<ConversationSummary> {
+  const response = await requestJson(`api/v1/conversations/${encodeURIComponent(id)}/pin`, {
+    ...options,
+    method: "PUT",
+    body: { pinned },
+  });
+  return summaryFromResponse(response);
+}
+
+export async function archiveConversation(
+  id: string,
+  options?: RequestOptions,
+): Promise<ConversationSummary> {
+  const response = await requestJson(`api/v1/conversations/${encodeURIComponent(id)}/archive`, {
+    ...options,
+    method: "PUT",
+  });
+  return summaryFromResponse(response);
+}
+
+export async function restoreConversation(
+  id: string,
+  options?: RequestOptions,
+): Promise<ConversationSummary> {
+  const response = await requestJson(`api/v1/conversations/${encodeURIComponent(id)}/archive`, {
+    ...options,
+    method: "DELETE",
+  });
+  return summaryFromResponse(response);
+}
+
+export async function renameConversation(
+  id: string,
+  title: string,
+  updatedAt: number,
+  options?: RequestOptions,
+): Promise<ConversationSummary> {
+  const response = await requestJson(`api/v1/conversations/${encodeURIComponent(id)}`, {
+    ...options,
+    method: "PATCH",
+    body: { title, updatedAt },
+  });
+  return summaryFromResponse(response);
+}
+
+export async function deleteConversation(id: string, options?: RequestOptions): Promise<void> {
+  await requestJson(`api/v1/conversations/${encodeURIComponent(id)}`, {
+    ...options,
+    method: "DELETE",
+  });
+}
+
+export async function searchConversationSummaries(
+  query: string,
+  options: { includeArchived?: boolean; limit?: number; offset?: number; signal?: AbortSignal } = {},
+): Promise<{ items: ConversationSummary[]; limit: number; offset: number; hasMore: boolean }> {
+  const params = new URLSearchParams({
+    q: query,
+    include_archived: String(options.includeArchived ?? false),
+    limit: String(options.limit ?? 50),
+    offset: String(options.offset ?? 0),
+  });
+  const response = await requestJson(`api/v1/conversations/search?${params}`, { signal: options.signal });
+  if (typeof response !== "object" || response === null || Array.isArray(response)) {
+    throw new ApiError("invalid_response", "Backend returned invalid conversation search results.");
+  }
+  const result = response as Record<string, unknown>;
+  if (!Array.isArray(result.items) || !result.items.every(isConversationSummary) ||
+    !Number.isSafeInteger(result.limit) || !Number.isSafeInteger(result.offset) ||
+    typeof result.hasMore !== "boolean") {
+    throw new ApiError("invalid_response", "Backend returned invalid conversation search results.");
+  }
+  return {
+    items: result.items.map(toConversationSummary),
+    limit: result.limit as number,
+    offset: result.offset as number,
+    hasMore: result.hasMore,
+  };
 }
 
 interface StreamOptions {

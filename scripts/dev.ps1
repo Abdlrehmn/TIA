@@ -3,10 +3,15 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backendRoot = Join-Path $repoRoot "backend"
 $frontendRoot = Join-Path $repoRoot "frontend"
-$pythonPath = Join-Path $backendRoot ".venv\Scripts\python.exe"
+$defaultPythonPath = Join-Path $backendRoot ".venv\Scripts\python.exe"
+$pythonPath = $defaultPythonPath
+if ($env:TIA_DEV_PYTHON) {
+  $resolvedPython = Resolve-Path -LiteralPath $env:TIA_DEV_PYTHON -ErrorAction Stop
+  $pythonPath = $resolvedPython.Path
+}
 
 if (-not (Test-Path -LiteralPath $pythonPath)) {
-  throw "TIA's backend virtual environment is missing. Create backend\.venv before using this launcher."
+  throw "TIA's selected backend Python executable is missing. Create backend\.venv or set TIA_DEV_PYTHON to an existing Python executable."
 }
 
 $frontendPortProbe = [System.Net.Sockets.TcpClient]::new()

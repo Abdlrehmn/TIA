@@ -60,7 +60,7 @@ chosen, and how the phases fit together. It is the companion to
 5. **Never:** bypass MFA/CAPTCHA, store plaintext credentials, or give
    the model unrestricted shell access.
 
-## 4. Current data flow (Phases 1-5, Milestone 2)
+## 4. Current data flow (Phases 1-5)
 
 - `ChatInput â†’ ChatPage.handleSend â†’ authenticated api.ts (POST /api/v1/chat/stream) â†’
   FastAPI search-intent check â†’ either local Ollama or opt-in DDGS search discovery â†’
@@ -101,9 +101,11 @@ chosen, and how the phases fit together. It is the companion to
 - The frontend retains `localStorage` (`tia.conversations.v1`) as a resilient
   copy and synchronizes conversation IDs/messages with the per-user SQLite
   database.
-- Schema version 2 adds `conversation_turns`, linking user and expected
-  assistant message IDs and recording search augmentation and completion.
-  Existing version 1 messages remain valid without inferred turn metadata.
+- SQLite migrations run sequentially through schema version 6. Version 2
+  adds `conversation_turns` and search/completion provenance; versions 3 and 4
+  add application and provider settings; version 5 normalizes legacy search
+  settings to DDGS, and version 6 adds persistent conversation pin state.
+  Existing conversations are retained.
 - Completed replies use recent SQLite history with actual user/assistant roles.
   Memory tables remain schema-only; no extraction, approval API, or retrieval
   is implemented. The microphone remains disabled.
@@ -115,9 +117,9 @@ chosen, and how the phases fit together. It is the companion to
 | 0 | Environment and hardware verification | Complete; RTX 3050 VRAM and `qwen3:4b` verified |
 | 1 | React + TypeScript + Tailwind + Tauri foundation | **Complete** |
 | 2 | Python FastAPI backend foundation | **Complete** |
-| 3 | Frontend/backend communication | **Complete; Milestones 1 and 2 complete** |
-| 4 | Ollama integration | **In progress; Milestones 1, 2A, 2B, 2C, 3A, and 3B implemented** |
-| 5 | SQLite persistence, conversation context, security and agent/tool work | **In progress; Milestones 1, 2 and 3.1 implemented; packaged bootstrap incomplete** |
+| 3 | Frontend/backend communication | **Complete** |
+| 4 | Ollama integration and opt-in DDGS search | **Complete** |
+| 5 | SQLite persistence, conversation context, security and provider settings | **In progress; Milestones 1, 2, 3.1, 3.2, 4, and 5 implemented; packaged backend bootstrap incomplete** |
 | 6 | Speech recognition | Planned |
 | 7 | Text-to-speech | Planned |
 | 8 | Desktop and browser automation | Planned |

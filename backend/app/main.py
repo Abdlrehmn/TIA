@@ -71,13 +71,17 @@ from app.services.conversation_store import (
     get_conversation,
     import_conversations,
     list_conversations,
+    search_conversations,
     save_conversation,
+    set_archived,
+    set_pinned,
     update_title,
     ensure_conversation,
     begin_turn,
     mark_turn_search_used,
     complete_turn,
 )
+from app.voice.router import router as voice_router
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -95,12 +99,13 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+app.include_router(voice_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-TIA-Operation-ID"],
 )
 
 
@@ -330,6 +335,21 @@ class ConversationTitleInput(BaseModel):
         return value
 
 
+class ConversationPinInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pinned: bool
+
+
+class ConversationSearchResponse(BaseModel):
+    items: list[dict[str, Any]]
+    limit: int
+    offset: int
+    has_more: bool = Field(alias="hasMore")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class ConversationImportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -530,12 +550,60 @@ def put_conversation(conversation_id: str, payload: ConversationInput) -> dict[s
 @app.get("/api/v1/conversations", tags=["conversations"])
 def get_conversations(
     include_archived: bool = False,
+    archived_only: bool = False,
     limit: int = Query(default=200, ge=1, le=500),
 ) -> list[dict[str, Any]]:
-    """List persisted conversations, newest activity first."""
+    """List lightweight conversation metadata, pinned first then by activity."""
     return _conversation_api_call(
-        lambda: list_conversations(include_archived=include_archived, limit=limit)
+        lambda: list_conversations(
+            include_archived=include_archived,
+            archived_only=archived_only,
+            limit=limit,
+        )
     )
+
+
+@app.get(
+    "/api/v1/conversations/search",
+    response_model=ConversationSearchResponse,
+    tags=["conversations"],
+)
+def search_conversation_endpoint(
+    q: str = Query(default="", max_length=200),
+    include_archived: bool = False,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100_000),
+) -> dict[str, Any]:
+    """Search local conversation titles and messages; archived rows are opt-in."""
+    return _conversation_api_call(
+        lambda: search_conversations(
+            q,
+            include_archived=include_archived,
+            limit=limit,
+            offset=offset,
+        )
+    )
+
+
+@app.put("/api/v1/conversations/{conversation_id}/pin", tags=["conversations"])
+def put_conversation_pin(
+    conversation_id: str,
+    payload: ConversationPinInput,
+) -> dict[str, Any]:
+    """Idempotently set a conversation's persistent pinned state."""
+    return _conversation_api_call(lambda: set_pinned(conversation_id, payload.pinned))
+
+
+@app.put("/api/v1/conversations/{conversation_id}/archive", tags=["conversations"])
+def archive_conversation(conversation_id: str) -> dict[str, Any]:
+    """Archive a conversation without deleting it or its messages."""
+    return _conversation_api_call(lambda: set_archived(conversation_id, True))
+
+
+@app.delete("/api/v1/conversations/{conversation_id}/archive", tags=["conversations"])
+def restore_conversation(conversation_id: str) -> dict[str, Any]:
+    """Restore an archived conversation to normal history."""
+    return _conversation_api_call(lambda: set_archived(conversation_id, False))
 
 
 @app.get("/api/v1/conversations/{conversation_id}", tags=["conversations"])

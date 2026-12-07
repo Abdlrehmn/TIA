@@ -3,8 +3,8 @@ import { STORAGE_KEY } from "./constants";
 
 /**
  * Local persistence for conversations (browser localStorage inside the
- * Tauri window). Deliberately simple: real storage moves to SQLite in a
- * later phase together with the backend.
+ * Tauri window). SQLite is authoritative; this copy supports recovery and
+ * local import when backend synchronization is available again.
  */
 export function loadConversations(): Conversation[] | null {
   try {

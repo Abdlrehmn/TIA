@@ -23,7 +23,7 @@ class MigrationTests(unittest.TestCase):
         database.initialize_database(self.path)
         database.initialize_database(self.path)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("memory_records", names)
         self.assertIn("conversation_turns", names)
@@ -51,7 +51,7 @@ class MigrationTests(unittest.TestCase):
 
         database.initialize_database(self.path)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             messages = connection.execute(
                 "SELECT id, role, content, sequence FROM messages ORDER BY sequence"
             ).fetchall()
@@ -80,6 +80,38 @@ class MigrationTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(row, ('{"legacy":"provider preference","ddgs_enabled":true,"search_order":["ddgs"]}', 123))
         self.assertEqual(old_row_count, 0)
+
+    def test_version_five_conversations_upgrade_with_unpinned_default_and_data_intact(self):
+        conversation_id, message_id = str(uuid4()), str(uuid4())
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            database._migration_1(connection)
+            database._migration_2(connection)
+            database._migration_3(connection)
+            database._migration_4(connection)
+            database._migration_5(connection)
+            connection.execute(
+                "INSERT INTO conversations(id,title,created_at,updated_at,archived) VALUES(?,?,?,?,?)",
+                (conversation_id, "Existing", 10, 20, 1),
+            )
+            connection.execute(
+                "INSERT INTO messages(id,conversation_id,role,content,created_at,sequence) VALUES(?,?,?,?,?,?)",
+                (message_id, conversation_id, "user", "keep me", 11, 1),
+            )
+            connection.execute("PRAGMA user_version = 5")
+
+        database.initialize_database(self.path)
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(
+                connection.execute("SELECT title, archived, pinned FROM conversations WHERE id=?", (conversation_id,)).fetchone(),
+                ("Existing", 1, 0),
+            )
+            self.assertEqual(
+                connection.execute("SELECT id, content FROM messages WHERE conversation_id=?", (conversation_id,)).fetchone(),
+                (message_id, "keep me"),
+            )
+            indexes = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        self.assertIn("conversations_pinned_activity", indexes)
 
     def test_failed_migration_rolls_back_its_partial_ddl(self):
         def broken_migration(connection):
