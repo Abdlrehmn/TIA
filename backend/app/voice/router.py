@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field, field_validator
 from app.voice.engine import (
     VoiceEngineUnavailable,
     VoiceOperationCancelled,
+    VoiceSynthesisFailed,
+    VoiceTranscriptionFailed,
     engine_status,
     synthesize_local,
     tts_model_status,
@@ -27,7 +29,7 @@ _ALLOWED_AUDIO_TYPES = {"audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "
 
 
 class SpeechRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=500)
+    text: str = Field(min_length=1, max_length=2_000)
     language: Literal["en", "ur"] = "en"
 
     @field_validator("text")
@@ -101,6 +103,14 @@ async def _read_audio(request: Request) -> bytes:
     return data
 
 
+async def _watch_client_disconnect(request: Request, cancelled: threading.Event) -> None:
+    while not cancelled.is_set():
+        if await request.is_disconnected():
+            cancelled.set()
+            return
+        await asyncio.sleep(0.2)
+
+
 @router.get("/status")
 async def get_voice_status() -> dict[str, object]:
     status = engine_status()
@@ -117,28 +127,43 @@ async def get_voice_status() -> dict[str, object]:
 
 
 @router.post("/transcribe")
-async def transcribe(request: Request, response: Response) -> dict[str, str]:
+async def transcribe(request: Request, response: Response) -> dict[str, object]:
     audio = await _read_audio(request)
     operation_id, cancelled = _operation(request.headers.get("x-tia-operation-id"))
+    disconnect_watcher = asyncio.create_task(_watch_client_disconnect(request, cancelled))
     try:
-        transcript, language = await asyncio.to_thread(transcribe_local, audio, cancelled)
+        transcript, language, language_probability, processing_duration_ms = await asyncio.to_thread(transcribe_local, audio, cancelled)
         if not transcript:
             raise HTTPException(status_code=422, detail="No speech was recognized in the recording.")
         response.headers["Cache-Control"] = "no-store"
-        return {"text": transcript, "language": language}
+        return {
+            "success": True,
+            "text": transcript,
+            "language": language,
+            "language_probability": language_probability,
+            "processing_duration_ms": processing_duration_ms,
+        }
     except VoiceEngineUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except VoiceOperationCancelled as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except VoiceTranscriptionFailed as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     finally:
+        disconnect_watcher.cancel()
+        try:
+            await disconnect_watcher
+        except asyncio.CancelledError:
+            pass
         _remove_operation(operation_id)
 
 
 @router.post("/synthesize")
 async def synthesize(payload: SpeechRequest, request: Request) -> Response:
     operation_id, cancelled = _operation(request.headers.get("x-tia-operation-id"))
+    disconnect_watcher = asyncio.create_task(_watch_client_disconnect(request, cancelled))
     try:
         audio, sample_rate = await asyncio.to_thread(synthesize_local, payload.text, cancelled, payload.language)
         return Response(
@@ -150,9 +175,16 @@ async def synthesize(payload: SpeechRequest, request: Request) -> Response:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except VoiceOperationCancelled as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except VoiceSynthesisFailed as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     finally:
+        disconnect_watcher.cancel()
+        try:
+            await disconnect_watcher
+        except asyncio.CancelledError:
+            pass
         _remove_operation(operation_id)
 
 

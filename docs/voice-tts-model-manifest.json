@@ -1,0 +1,75 @@
+{
+  "acquired_on": "2026-12-09",
+  "runtime": {
+    "engine": "sherpa-onnx",
+    "version": "2.0.2",
+    "phonemizer": "piper-phonemize",
+    "phonemizer_version": "1.5.0",
+    "phonemizer_wheel": {
+      "filename": "piper_phonemize-1.5.0-cp314-cp314-win_amd64.whl",
+      "bytes": 10199296,
+      "sha256": "0122A10458A38106FFC06FC074202C7957520F5523328F2C761B57C0A7D3E217",
+      "index": "https://k2-fsa.github.io/icefall/piper_phonemize.html"
+    },
+    "phonemizer_license": "Upstream repository contains MIT license; exact installed wheel includes GPL-3.0 license text and bundled eSpeak-NG resources. Distribution scope requires review.",
+    "onnx_conversion_tool": "onnx 1.23.2 (setup-only; not required at inference time)",
+    "conversion": "Official sherpa-onnx Piper metadata/token procedure: generated tokens.txt from pinned Piper JSON and added VITS metadata to the original ONNX graph. Original source ONNX remains separately preserved."
+  },
+  "directory": "%LOCALAPPDATA%\\TIA\\voice-prototype\\models\\tts",
+  "voices": [
+    {
+      "language": "English (United States)",
+      "language_code": "en",
+      "voice": "en_US-joe-medium",
+      "speaker": "Joe, one speaker",
+      "repository": "rhasspy/piper-voices",
+      "revision": "cf910fb59f1d79ab3b625a63993a108751c6c25d",
+      "source": "https://huggingface.co/rhasspy/piper-voices/tree/cf910fb59f1d79ab3b625a63993a108751c6c25d/en/en_US/joe/medium",
+      "model_card_license": "No voice-model license is declared in this pinned MODEL_CARD. It declares the training dataset as CC0 and says the model was fine-tuned from the CC0 rdh base. Dataset licensing is not treated as an explicit license grant for the converted voice artifact.",
+      "sample_rate": 22050,
+      "location": "%LOCALAPPDATA%\\TIA\\voice-prototype\\models\\tts\\en_US-joe-medium",
+      "files": {
+        "en_US-joe-medium.onnx": {
+          "source_bytes": 63221984,
+          "source_sha256": "ABF4B998E34045CBD00EAF050DE2DE620F81DED6EB8B85A24B022A1C2B3F08D2",
+          "converted_bytes": 63222144,
+          "converted_sha256": "E9D36AAEF565223103EAC636B8EDC39283CDB75B24505FF63E2F3E72C37884F6"
+        },
+        "en_US-joe-medium.onnx.json": { "bytes": 5465, "sha256": "7B5F0293C0BF5BDA8E377BE1696DA84AF798BEFEEF31038E43BEEFC01FE858DA" },
+        "tokens.txt": { "bytes": 1129, "sha256": "30615B46DF803181140B628CA264F33860E90A0834977936274DA840DD36C905", "generated_from_pinned_config": true },
+        "MODEL_CARD": { "bytes": 423, "sha256": "4B319248135916E8F5433CE7A9FE5271026B05CB598BAB05807B22CB17FD129B" }
+      }
+    },
+    {
+      "language": "Urdu (Pakistan)",
+      "language_code": "ur",
+      "voice": "ur_PK-fasih-medium-v2",
+      "speaker": "Fasih, one male speaker",
+      "repository": "rhasspy/piper-voices",
+      "revision": "3c9919bec280ce2a6f31a9de5d09108c336ddac1",
+      "source": "https://huggingface.co/rhasspy/piper-voices/tree/3c9919bec280ce2a6f31a9de5d09108c336ddac1/ur/ur_PK/fasih/medium",
+      "model_license": "MIT (as declared in the pinned MODEL_CARD)",
+      "sample_rate": 22050,
+      "location": "%LOCALAPPDATA%\\TIA\\voice-prototype\\models\\tts\\ur_PK-fasih-medium-v2",
+      "files": {
+        "ur_PK-fasih-medium.onnx": {
+          "source_bytes": 64832023,
+          "source_sha256": "DD90575D8729222B1A90B3FC7137118588F7E3C89C41E4B88DFC8E4194313522",
+          "converted_bytes": 64832177,
+          "converted_sha256": "14B0F67ADC49830D0F8F09B0493BE873A15CBE7D63C5212EC2363ACFD09E5D5B"
+        },
+        "ur_PK-fasih-medium.onnx.json": { "bytes": 3237, "sha256": "05709BD87F1B619E4D359A7D731246D09686DC11C3ADCE23B09EA9FAA4FD4A62" },
+        "tokens.txt": { "bytes": 1129, "sha256": "30615B46DF803181140B628CA264F33860E90A0834977936274DA840DD36C905", "generated_from_pinned_config": true },
+        "MODEL_CARD": { "bytes": 3739, "sha256": "566FE43BD32599CB26F691F2E6E52705020E692A1B76B963F058ADB1FA248151" }
+      }
+    }
+  ],
+  "inference_verification": {
+    "device": "CPU",
+    "english": { "passed": true, "sample_rate": 22050, "sample_audio_seconds": 4.009, "synthesis_seconds": 0.232, "real_time_factor": 0.058 },
+    "urdu": { "passed": true, "sample_rate": 22050, "sample_audio_seconds": 2.682, "synthesis_seconds": 0.121, "real_time_factor": 0.045 },
+    "api": "Authenticated FastAPI status and synthesize endpoints returned 200 for English and Urdu and produced valid mono PCM WAVs at 22050 Hz.",
+    "roman_urdu": "Not evaluated for intelligibility; no transliteration or normalization is implemented."
+  },
+  "distribution_note": "sherpa-onnx is Apache-2.0. Upstream piper-phonemize contains an MIT license, but the exact installed wheel includes GPL-3.0 text and eSpeak-NG resources; resolve exact distribution obligations before packaging or redistribution. English Joe's pinned model card does not explicitly license the voice model."
+}

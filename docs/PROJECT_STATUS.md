@@ -5,7 +5,10 @@
 TIA is a local-first Windows desktop assistant. Its long-term goal is to
 support English and Roman Urdu, answer through voice, and carry out approved
 computer tasks. The current application has a chat interface connected to a
-local model; voice and computer task features remain unimplemented.
+local model. Voice Home has local STT and integrated local English/Urdu TTS.
+Genuine CPU inference and authenticated API audio generation passed for both
+TTS voices; Tauri playback and Roman Urdu pronunciation are not yet verified.
+Computer task features remain unimplemented.
 
 ## Current phase
 
@@ -69,13 +72,23 @@ These are owner-reported results; this review did not rerun them.
 | Desktop shell | Tauri 2 and Rust | Implemented and tested |
 | UI | React 19, TypeScript, Tailwind CSS 4, Vite | Implemented and tested |
 | Conversation storage | Backend SQLite source of truth + browser `localStorage` copy | Startup import/load and chat persistence implemented |
-| Backend | Python 3.14.3, FastAPI, Uvicorn, Pydantic | Implemented in `backend/` with isolated `backend/.venv/` |
+| Backend | Python 3.14.3, FastAPI, Uvicorn, Pydantic | Implemented in `backend/`; development launcher can select the dependency-checked isolated voice venv |
 | AI | Ollama + `qwen3:4b` | Connected through the FastAPI chat endpoint; local generation only |
-| Speech | faster-whisper, SoundDevice, Piper/Kokoro evaluation | Planned |
+| Speech | faster-whisper STT; sherpa-onnx 2.0.2 with pinned Piper Joe/Fasih voices for TTS | English/Urdu CPU TTS and authenticated WAV API smoke tests passed; Voice Home playback is implemented but not manually verified in Tauri. Roman Urdu, microphone, launcher runtime, GPU and broad quality remain unverified |
 | Memory | SQLite schema foundation | Tables exist; extraction, retrieval, embeddings, and RAG are not implemented |
 | Automation | Playwright and reviewed desktop tools | Planned |
 
 ## Current limitations
+
+- Local TTS now generates English Joe and Urdu Fasih audio on CPU through the
+  authenticated API. Voice Home's automatic speech, replay, and stop controls
+  are implemented; real WebView2 playback has not yet been manually checked.
+  Roman Urdu pronunciation and quality are unverified. The piper-phonemize
+  wheel includes GPL-3.0 text and eSpeak-NG resources (exact obligations need
+  review), and Joe's pinned model card does not state an explicit voice-model
+  license; resolve both before packaging/redistribution. Exact
+  revisions, hashes, and measured smoke results are in
+  [the TTS model manifest](voice-tts-model-manifest.json).
 
 - Ollama must be running locally with the configured model available. Defaults
   are `http://127.0.0.1:11434`, `qwen3:4b`, and a 120-second request timeout;
@@ -95,7 +108,31 @@ These are owner-reported results; this review did not rerun them.
   is its fallback. DDGS live reliability has not yet been re-verified after this
   provider change. Mocked tests cover empty results, failures, validation,
   relevance, settings migration, retrieval fallback, and API behavior.
-- Voice input, speech output, wake word, and microphone capture are absent.
+- Voice Home supports push-to-record, local STT API submission, transcript review,
+  and submission through the existing chat pipeline. Actual Windows WebView2
+  microphone access remains unverified; the isolated voice venv now
+  has the compatible PyAV 18.1.1 pin and basic WAV decoding passed. The pinned
+  multilingual Small model is downloaded; local CPU int8 initialization and
+  one English speech transcription passed (18.356-second sample, 3.292-second
+  processing, 0.1794 real-time factor). One 60.8-second Urdu-dominant mixed
+  recording transcribed to Urdu script with auto-detection (`ur`, 0.5873;
+  15.123 seconds, 0.2487 real-time factor); forcing `ur` produced the same
+  transcript (13.969 seconds, 0.2298 real-time factor). This is not an accuracy
+  score: there was no reference transcript, no separate Roman Urdu sample, and
+  no broad language evaluation. Tauri microphone behavior and GPU inference
+  remain unverified. See [voice STT results](voice-engine-setup-plan.md#milestone-1c-urdu-and-multilingual-stt-evaluation--2026-12-09).
+  See the [read-only microphone/STT integration audit](voice-microphone-integration-audit.md)
+  for source-level connection and packaging gaps.
+  Milestone 2B compares the separate voice venv against backend dependencies and
+  finds the exact pinned backend packages available with clean `pip check`;
+  the development launcher now selects it after runtime dependency checks and
+  configures the local faster-whisper model path. A local English WAV was
+  transcribed through the authenticated FastAPI route using CPU int8. No
+  conversation database was used for that check (startup was isolated to a
+  temporary data directory). The standalone Uvicorn process harness did not
+  pass its bearer-token check, so network-server launch through the launcher
+  remains unverified. See [Milestone 2B results](voice-engine-setup-plan.md#milestone-2b-development-backend-integration--2026-12-09).
+  TTS, wake word, and continuous listening are not implemented in this milestone.
 - The Settings UI now reads and writes provider preferences through authenticated
   backend APIs. Model selection is limited to names returned by local Ollama;
   provider availability checks are available on open and on demand. The status
@@ -128,7 +165,7 @@ These are owner-reported results; this review did not rerun them.
 | 3 | Frontend/backend communication | **Complete; Milestones 1 and 2 complete** |
 | 4 | Ollama integration | **Complete; Milestones 1, 2A, 2B, 2C, 3A, and 3B implemented** |
 | 5 | SQLite persistence, conversation context, security and agent/tool work | **In progress; Milestones 1, 2, 3.1, 3.2 and 4 implemented; production bootstrap and later milestones remain** |
-| 6 | Speech recognition | Planned |
+| 6 | Speech recognition | **Milestone 1 partially implemented**; PyAV compatibility, local model, microphone runtime, and language-quality verification remain |
 | 7 | Text-to-speech | Planned |
 | 8 | Desktop and browser automation | Planned |
 | 9 | SQLite memory and productivity | Planned beyond the Phase 5 storage foundation |

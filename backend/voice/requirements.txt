@@ -1,5 +1,10 @@
 # Optional prototype-only packages. Install into a separate venv first.
 faster-whisper==1.2.1
 ctranslate2==4.9.2
+# faster-whisper 1.2.1 passes metadata_errors to av.open; PyAV 19 removed it.
+av==18.1.1
 sherpa-onnx==2.0.2
 soundfile==0.14.0
+# The official wheel index provides the tested CPython 3.14 Windows x64 build.
+--find-links https://k2-fsa.github.io/icefall/piper_phonemize.html
+piper-phonemize==1.5.0

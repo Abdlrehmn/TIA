@@ -32,11 +32,7 @@
   --tia-warning: #f2c05f;
   --tia-error: #ff7b86;
   --tia-info: #78baff;
-  --tia-core-wire: #a7dceb;
-  --tia-core-highlight: #d2f5ff;
-  --tia-core-node: #80e8f5;
-  --tia-core-blue: #8fadeb;
-  --tia-core-lavender: #a7a2df;
+  --tia-core-crystal: #06b6d4;
 
   /* Typography. Tailwind text utilities map to these values below. */
   --tia-font-sans: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
@@ -221,7 +217,7 @@ body {
   }
 }
 
-/* Geometric TIA hologram: canvas mesh, CSS orbits, and lightweight satellites. */
+/* React Bits CrystalizedBall remains inside the existing responsive Core box. */
 .tia-core {
   position: relative;
   display: inline-block;
@@ -229,216 +225,49 @@ body {
   height: var(--tia-core-size, 72px);
   flex: 0 0 auto;
   isolation: isolate;
-  perspective: 720px;
   overflow: visible;
 }
 
-.tia-core::before {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  inset: 15%;
-  border: 1px solid color-mix(in srgb, var(--tia-core-highlight) 25%, transparent);
-  border-radius: 50%;
-  background:
-    radial-gradient(ellipse at 34% 25%, color-mix(in srgb, var(--tia-core-highlight) 25%, transparent), transparent 30%),
-    radial-gradient(ellipse at 58% 60%, color-mix(in srgb, var(--tia-accent) 13%, transparent), transparent 67%),
-    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--tia-core-blue) 20%, transparent), color-mix(in srgb, var(--tia-bg) 28%, transparent) 70%, transparent 74%);
-  box-shadow:
-    inset 0 0 22px color-mix(in srgb, var(--tia-core-blue) 12%, transparent),
-    0 0 24px color-mix(in srgb, var(--tia-accent) 9%, transparent);
-  transform: translateZ(0);
-  animation: tia-core-breathe 7.5s ease-in-out infinite;
-  transition: opacity var(--tia-duration-slow) var(--tia-ease-standard), box-shadow var(--tia-duration-slow) var(--tia-ease-standard);
-  pointer-events: none;
-}
-
-.tia-core__halo,
-.tia-core__ring,
-.tia-core__mesh,
-.tia-core__satellite {
-  position: absolute;
-  pointer-events: none;
-}
-
-.tia-core__halo {
-  z-index: -2;
-  inset: -5%;
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--tia-core-node) 17%, transparent) 0%, color-mix(in srgb, var(--tia-accent) 11%, transparent) 43%, transparent 72%);
-  opacity: 0.72;
-  animation: tia-core-halo 8s ease-in-out infinite;
-}
-
-.tia-core__ring {
-  inset: -7%;
-  border: 1px solid color-mix(in srgb, var(--tia-core-wire) 48%, transparent);
-  border-radius: 50%;
-  opacity: 0.52;
-  transform-style: preserve-3d;
-  transition: opacity var(--tia-duration-normal) var(--tia-ease-standard);
-}
-
-.tia-core__ring > span {
-  position: absolute;
-  top: 12%;
-  left: calc(50% - 2px);
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--tia-core-highlight);
-  box-shadow: 0 0 7px 1px color-mix(in srgb, var(--tia-accent) 66%, transparent);
-  will-change: transform;
-}
-
-.tia-core__ring--outer {
-  z-index: 0;
-  transform: rotateX(72deg) rotateZ(-26deg);
-  animation: tia-core-orbit-a 32s linear infinite;
-}
-
-.tia-core__ring--inner {
-  z-index: 3;
-  inset: -3%;
-  border-color: color-mix(in srgb, var(--tia-core-blue) 52%, transparent);
-  opacity: 0.38;
-  transform: rotateY(68deg) rotateZ(34deg);
-  animation: tia-core-orbit-b 38s linear infinite reverse;
-}
-
-.tia-core__ring--tilted {
-  z-index: 0;
-  inset: -5%;
-  border-color: color-mix(in srgb, var(--tia-core-lavender) 40%, transparent);
-  opacity: 0.28;
-  transform: rotateX(78deg) rotateZ(72deg);
-  animation: tia-core-orbit-c 46s linear infinite;
-}
-
-.tia-core__mesh {
-  z-index: 2;
-  inset: 5%;
-  width: 90%;
-  height: 90%;
+.tia-core-stage {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 0%;
+  align-items: center;
+  justify-content: center;
   overflow: visible;
 }
 
-.tia-core__satellite {
-  z-index: 4;
-  display: block;
-  color: var(--tia-core-blue);
-  opacity: 0.76;
-}
-
-.tia-core__satellite svg {
+.tia-core__crystal {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 0.8;
+  pointer-events: auto;
 }
 
-.tia-core__satellite--one {
-  top: 13%;
-  right: 10%;
-  width: 34px;
-  height: 34px;
-  animation: tia-core-satellite-one 13s ease-in-out infinite;
-  will-change: transform;
+/* Graceful, static identity if WebGL2 cannot initialize in the WebView. */
+.tia-core__crystal[data-fallback="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 15%;
+  border: 1px solid color-mix(in srgb, var(--tia-core-crystal) 45%, transparent);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 36% 30%, color-mix(in srgb, white 28%, transparent), transparent 34%),
+    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--tia-core-crystal) 24%, transparent), color-mix(in srgb, var(--tia-bg) 18%, transparent) 65%, transparent 74%);
+  box-shadow: 0 0 28px color-mix(in srgb, var(--tia-core-crystal) 18%, transparent);
+  pointer-events: none;
 }
 
-.tia-core__satellite--two {
-  bottom: 15%;
-  left: 8%;
-  width: 23px;
-  height: 23px;
-  color: var(--tia-core-node);
-  opacity: 0.58;
-  animation: tia-core-satellite-two 17s ease-in-out infinite;
+.tia-core__crystal {
+  transition: opacity 360ms ease;
 }
 
-.tia-core--compact .tia-core__satellite { display: none; }
-.tia-core--compact .tia-core__ring { inset: 0; }
-.tia-core--compact .tia-core__ring--inner { inset: 2%; }
-.tia-core--compact .tia-core__ring--tilted { inset: -2%; }
-.tia-core--compact .tia-core__halo { inset: -18%; opacity: 0.5; }
-
-.tia-core--thinking .tia-core__halo { opacity: 0.94; }
-.tia-core--thinking .tia-core__ring--outer { animation-duration: 22s; opacity: 0.68; }
-.tia-core--thinking .tia-core__ring--inner { animation-duration: 27s; opacity: 0.52; }
-.tia-core--thinking .tia-core__ring--tilted { animation-duration: 32s; opacity: 0.4; }
-.tia-core--thinking .tia-core__satellite--one { animation-duration: 8s; opacity: 0.94; }
-.tia-core--thinking .tia-core__satellite--two { animation-duration: 11s; opacity: 0.76; }
-.tia-core--thinking::before { animation-duration: 4.8s; box-shadow: inset 0 0 27px color-mix(in srgb, var(--tia-core-blue) 18%, transparent), 0 0 30px color-mix(in srgb, var(--tia-accent) 15%, transparent); }
-
-.tia-core--listening .tia-core__halo { opacity: 1; }
-.tia-core--listening::before { animation-duration: 3.8s; box-shadow: inset 0 0 28px color-mix(in srgb, var(--tia-core-node) 20%, transparent), 0 0 34px color-mix(in srgb, var(--tia-accent) 18%, transparent); }
-.tia-core--listening .tia-core__ring--outer { animation: tia-core-listen 3.8s ease-in-out infinite; }
-.tia-core--listening .tia-core__ring--inner { animation: tia-core-listen-b 4.4s ease-in-out infinite reverse; }
-.tia-core--listening .tia-core__ring--tilted { animation: tia-core-listen-c 4.8s ease-in-out infinite; }
-
-.tia-core--speaking .tia-core__halo { animation-duration: 2.4s; opacity: 0.9; }
-.tia-core--speaking::before { animation-duration: 2.4s; }
-
-.tia-core--error .tia-core__halo { opacity: 0.38; animation: none; }
-.tia-core--error::before { opacity: 0.62; animation: none; }
-.tia-core--error .tia-core__ring,
-.tia-core--error .tia-core__satellite { opacity: 0.28; animation-duration: 60s; }
-
-@keyframes tia-core-halo {
-  0%, 100% { opacity: 0.52; transform: scale(0.96); }
-  50% { opacity: 0.82; transform: scale(1.04); }
-}
-
-@keyframes tia-core-breathe {
-  0%, 100% { opacity: 0.72; transform: scale(0.97); }
-  50% { opacity: 0.96; transform: scale(1.015); }
-}
-
-.tia-core--speaking .tia-core__ring,
-.tia-core--thinking .tia-core__ring { opacity: 0.58; }
-
-@keyframes tia-core-orbit-a {
-  from { transform: rotateX(72deg) rotateZ(-26deg); }
-  to { transform: rotateX(72deg) rotateZ(334deg); }
-}
-
-@keyframes tia-core-orbit-b {
-  from { transform: rotateY(68deg) rotateZ(34deg); }
-  to { transform: rotateY(68deg) rotateZ(394deg); }
-}
-
-@keyframes tia-core-orbit-c {
-  from { transform: rotateX(78deg) rotateZ(72deg); }
-  to { transform: rotateX(78deg) rotateZ(432deg); }
-}
-
-@keyframes tia-core-listen {
-  0%, 100% { transform: scale(0.98) rotateX(72deg) rotateZ(-26deg); }
-  50% { transform: scale(1.08) rotateX(72deg) rotateZ(154deg); }
-}
-
-@keyframes tia-core-listen-b {
-  0%, 100% { transform: scale(0.98) rotateY(68deg) rotateZ(34deg); }
-  50% { transform: scale(1.08) rotateY(68deg) rotateZ(214deg); }
-}
-
-@keyframes tia-core-listen-c {
-  0%, 100% { transform: scale(0.98) rotateX(78deg) rotateZ(72deg); }
-  50% { transform: scale(1.08) rotateX(78deg) rotateZ(252deg); }
-}
-
-@keyframes tia-core-satellite-one {
-  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
-  50% { transform: translate3d(4px, -7px, 0) rotate(14deg); }
-}
-
-@keyframes tia-core-satellite-two {
-  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
-  50% { transform: translate3d(-5px, 5px, 0) rotate(-18deg); }
+.tia-core--error .tia-core__crystal {
+  opacity: 0.78;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -452,9 +281,7 @@ body {
   }
 
   .tia-core,
-  .tia-core *,
-  .tia-core::before,
-  .tia-core::after {
+  .tia-core * {
     animation: none !important;
     transition: none !important;
   }

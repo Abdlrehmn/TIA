@@ -244,7 +244,7 @@ export function VoiceDiagnosticsPage({ onBack }: VoiceDiagnosticsPageProps) {
             <option value="en" disabled={!status?.tts.languages.en}>English {!status?.tts.languages.en ? "(model unavailable)" : ""}</option>
             <option value="ur" disabled={!status?.tts.languages.ur}>Urdu {!status?.tts.languages.ur ? "(model unavailable)" : ""}</option>
           </select>
-          <Textarea id="voice-tts-text" value={speechText} onChange={(event) => setSpeechText(event.target.value)} rows={4} maxLength={500} className="w-full resize-y" />
+          <Textarea id="voice-tts-text" value={speechText} onChange={(event) => setSpeechText(event.target.value)} rows={4} maxLength={2_000} className="w-full resize-y" />
           <div className="flex flex-wrap gap-3">
             <Button variant="accent" disabled={busy !== null || recording || !speechText.trim()} onClick={() => void playSpeech()}><Play size={16} /> Generate and play</Button>
             <Button variant="subtle" onClick={() => void stopSpeech()}><Square size={15} /> Stop playback / request cancel</Button>

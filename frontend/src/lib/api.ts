@@ -171,8 +171,11 @@ export interface VoiceEngineStatus {
 }
 
 export interface VoiceTranscript {
+  success: true;
   text: string;
   language: string;
+  language_probability: number | null;
+  processing_duration_ms: number;
 }
 
 export async function getVoiceEngineStatus(options?: RequestOptions): Promise<VoiceEngineStatus> {
@@ -225,7 +228,16 @@ async function requestVoiceBinary(path: string, options: {
       redirect: "error",
     });
     if (!response.ok) {
-      throw new ApiError("http", `Voice request failed with HTTP ${response.status}.`, response.status);
+      let detail = "";
+      try {
+        const errorBody: unknown = await response.json();
+        if (typeof errorBody === "object" && errorBody !== null && typeof (errorBody as Record<string, unknown>).detail === "string") {
+          detail = ` ${(errorBody as Record<string, string>).detail}`;
+        }
+      } catch {
+        // The API can close without a JSON error body; keep the HTTP status useful.
+      }
+      throw new ApiError("http", `Voice request failed with HTTP ${response.status}.${detail}`, response.status);
     }
     return { bytes: await response.arrayBuffer(), contentType: response.headers.get("content-type") ?? "" };
   } catch (error) {
@@ -259,10 +271,22 @@ export async function transcribeVoiceRecording(
   } catch {
     throw new ApiError("invalid_json", "Backend returned invalid transcription JSON.");
   }
-  if (typeof value !== "object" || value === null || typeof (value as Record<string, unknown>).text !== "string" || typeof (value as Record<string, unknown>).language !== "string") {
+  if (typeof value !== "object" || value === null) {
     throw new ApiError("invalid_response", "Backend returned invalid transcription data.");
   }
-  return value as VoiceTranscript;
+  const result = value as Record<string, unknown>;
+  if (result.success !== true || typeof result.text !== "string" || typeof result.language !== "string" ||
+    !(result.language_probability === null || (typeof result.language_probability === "number" && Number.isFinite(result.language_probability))) ||
+    typeof result.processing_duration_ms !== "number" || !Number.isFinite(result.processing_duration_ms) || result.processing_duration_ms < 0) {
+    throw new ApiError("invalid_response", "Backend returned invalid transcription data.");
+  }
+  return {
+    success: true,
+    text: result.text,
+    language: result.language,
+    language_probability: result.language_probability,
+    processing_duration_ms: result.processing_duration_ms,
+  };
 }
 
 export async function synthesizeVoiceText(text: string, operationId: string, language: "en" | "ur", signal?: AbortSignal): Promise<Blob> {
